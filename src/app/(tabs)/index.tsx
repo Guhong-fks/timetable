@@ -3,7 +3,7 @@ import { PeriodTimeModal } from '@/components/PeriodTimeModal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { TimetableSwitcherModal } from '@/components/TimetableSwitcherModal';
-import { PERIOD_DURATIONS_KEY, PERIOD_TIMES_KEY } from '@/constants/storage-keys';
+import { PERIOD_DURATIONS_KEY, PERIOD_TIMES_KEY, SHOW_NON_CURRENT_WEEK_KEY } from '@/constants/storage-keys';
 import { GridLineAlpha, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useTimetablePan } from '@/hooks/useTimetablePanGesture';
@@ -27,9 +27,9 @@ import { useBackground } from '@/state/background-context';
 import { useDeepLink } from '@/state/deep-link-context';
 import type { ImportReport } from '@/state/timetable';
 import { useTimetable } from '@/state/timetable';
-import { coursesForWeek, coursesToTimetable, getTimeSlotMeta, periodsArray, TimeSlot, WEEK_DAY_LABELS, WEEK_DAYS, type ScheduledCourse, type TimetableData, type WeekDay } from '@/types/timetable';
+import { coursesForWeek, getTimeSlotMeta, periodsArray, TimeSlot, WEEK_DAY_LABELS, WEEK_DAYS, type ScheduledCourse, type WeekDay } from '@/types/timetable';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { AppState, Image, Modal, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
@@ -80,6 +80,7 @@ function renderCourseCardStatic(
   onCoursePress: (course: ScheduledCourse) => void,
   theme: ReturnType<typeof useTheme>,
   cardOpacity: number,
+  isNonCurrentWeek = false,
 ) {
   const isDark = theme.background === '#10151B';
   // Dark mode: every card is the same SOLID gray-blue — no alpha wash,
@@ -97,24 +98,36 @@ function renderCourseCardStatic(
       // (visible stutter). Press feedback comes from the opacity below.
       style={({ pressed }) => [
         styles.card,
-        isDark || hue === null
+        isNonCurrentWeek
           ? {
               height: cardHeight,
-              backgroundColor: withAlpha(DARK_CARD_BODY, cardOpacity),
-                            borderColor: withAlpha(DARK_CARD_RIM, cardOpacity),
-                            borderTopColor: withAlpha(DARK_CARD_RIM, cardOpacity),
-              opacity: pressed ? 0.88 : 1,
+              backgroundColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(148,163,184,0.22)',
+              borderColor: isDark ? 'rgba(148,163,184,0.45)' : 'rgba(100,116,139,0.55)',
+              borderTopColor: isDark ? 'rgba(148,163,184,0.45)' : 'rgba(100,116,139,0.55)',
+              borderStyle: 'dashed',
+              borderTopWidth: 1,
+              shadowOpacity: 0,
+              elevation: 0,
+              opacity: pressed ? 0.55 : 0.72,
             }
-          : {
-              height: cardHeight,
-              backgroundColor: withAlpha(hue, cardOpacity),
-                            borderColor: withAlpha(hue, cardOpacity),
-                            borderTopColor: withAlpha(hue, cardOpacity),
-              opacity: pressed ? 0.82 : 1,
-            },
+          : isDark || hue === null
+            ? {
+                height: cardHeight,
+                backgroundColor: withAlpha(DARK_CARD_BODY, cardOpacity),
+                borderColor: withAlpha(DARK_CARD_RIM, cardOpacity),
+                borderTopColor: withAlpha(DARK_CARD_RIM, cardOpacity),
+                opacity: pressed ? 0.88 : 1,
+              }
+            : {
+                height: cardHeight,
+                backgroundColor: withAlpha(hue, cardOpacity),
+                borderColor: withAlpha(hue, cardOpacity),
+                borderTopColor: withAlpha(hue, cardOpacity),
+                opacity: pressed ? 0.82 : 1,
+              },
       ]}
       accessibilityRole="button"
-      accessibilityLabel={`${course.name}，${course.location.address}`}
+      accessibilityLabel={`${course.name}${isNonCurrentWeek ? '（非本周）' : ''}，${course.location.address}`}
     >
       {/* Location is the priority field: bottom-anchored, unlimited
           lines, rendered AFTER the name so it paints on top of it when
@@ -124,16 +137,17 @@ function renderCourseCardStatic(
           ellipsizing. */}
       <ThemedText
         type="smallBold"
+        themeColor={isNonCurrentWeek ? 'textSecondary' : undefined}
         maxFontSizeMultiplier={1}
         style={styles.courseName}
       >
-        {course.name}
+        {isNonCurrentWeek ? `[非本周] ${course.name}` : course.name}
       </ThemedText>
       <ThemedText
         type="small"
-        themeColor="text"
+        themeColor={isNonCurrentWeek ? 'textSecondary' : 'text'}
         maxFontSizeMultiplier={1}
-        style={[styles.courseLocation, { maxHeight: cardHeight - 6 - 26 - 5, fontWeight: '700' }]}
+        style={[styles.courseLocation, { maxHeight: cardHeight - 6 - 26 - 5, fontWeight: isNonCurrentWeek ? '500' : '700' }]}
       >
         {course.location.address || '未填写'}
       </ThemedText>
@@ -141,11 +155,18 @@ function renderCourseCardStatic(
   );
 }
 
+interface PositionedCourse {
+  top: number;
+  height: number;
+  course: ScheduledCourse;
+  isNonCurrentWeek?: boolean;
+}
+
 /** Props for the grid body extracted below — pure rendering, no week
  * transition logic; both the current and the neighbor panel render it. */
 interface WeekGridBodyProps {
   /** Pre-bucketed, positioned courses for THIS panel's week. */
-  positioned: Record<string, { top: number; height: number; course: ScheduledCourse }[]>;
+  positioned: Record<string, PositionedCourse[]>;
   theme: ReturnType<typeof useTheme>;
   cardOpacity: number;
   /** Week number for the day-header dates, and whether that week
@@ -268,15 +289,22 @@ const WeekGridBody = memo(function WeekGridBody({
               />
             ))}
             {/* Courses */}
-            {positioned[day].map(({ top, height, course }) => (
+            {positioned[day].map(({ top, height, course, isNonCurrentWeek }) => (
               <View
-                key={course.id}
+                key={`${isNonCurrentWeek ? 'dim-' : ''}${course.id}`}
                 style={[
                   styles.positionedCard,
-                  { top, height },
+                  { top, height, zIndex: isNonCurrentWeek ? 4 : 6 },
                 ]}
               >
-                {renderCourseCardStatic(course, (course.duration ?? (getTimeSlotMeta(course.timeSlot)?.duration ?? 1)), onCoursePress, theme, cardOpacity)}
+                {renderCourseCardStatic(
+                  course,
+                  (course.duration ?? (getTimeSlotMeta(course.timeSlot)?.duration ?? 1)),
+                  onCoursePress,
+                  theme,
+                  cardOpacity,
+                  isNonCurrentWeek,
+                )}
               </View>
             ))}
           </View>
@@ -287,6 +315,7 @@ const WeekGridBody = memo(function WeekGridBody({
 });
 
 export default function TimetableScreen() {
+  const router = useRouter();
   const theme = useTheme();
   const { bgImageUri, bgOpacity, cardOpacity, setTimetableViewportSize } = useBackground();
   const isDark = theme.background === '#10151B';
@@ -365,6 +394,8 @@ export default function TimetableScreen() {
     /** Controls the "解析详情" modal. */
     const [reportDetailOpen, setReportDetailOpen] = useState(false);
     const [switcherOpen, setSwitcherOpen] = useState(false);
+    const [showNonCurrentWeek, setShowNonCurrentWeek] = useState(false);
+    const [dismissedEmptyProfileId, setDismissedEmptyProfileId] = useState<string | null>(null);
 
     // Notification navigation is held until hydration completes, so cold-start
     // taps cannot lose the course while AsyncStorage is still loading.
@@ -420,13 +451,14 @@ export default function TimetableScreen() {
     return () => subscription.remove();
   }, [jumpToCurrentWeek]);
 
-  // Load persisted period times & durations on mount and whenever returning
-  // to the timetable tab (picks up edits made in Settings -> 作息时间表).
-  const loadPersistedPeriods = useCallback(async () => {
+  // Load persisted period times, durations, and display preferences on mount
+  // and whenever returning to the timetable tab (picks up edits made in Settings).
+  const loadPersistedGridPrefs = useCallback(async () => {
     try {
-      const [saved, savedDurations] = await Promise.all([
+      const [saved, savedDurations, savedShowNonCurrent] = await Promise.all([
         getStoredValue(PERIOD_TIMES_KEY),
         getStoredValue(PERIOD_DURATIONS_KEY),
+        getStoredValue(SHOW_NON_CURRENT_WEEK_KEY),
       ]);
       if (saved) {
         const merged = { ...createDefaultPeriodTimes(20), ...JSON.parse(saved) };
@@ -436,6 +468,8 @@ export default function TimetableScreen() {
         const mergedDurations = { ...createDefaultPeriodDurations(20), ...JSON.parse(savedDurations) };
         setPeriodDurations(prev => (JSON.stringify(prev) === JSON.stringify(mergedDurations) ? prev : mergedDurations));
       }
+      const nextShowNonCurrent = savedShowNonCurrent !== null ? Boolean(JSON.parse(savedShowNonCurrent)) : false;
+      setShowNonCurrentWeek(prev => (prev === nextShowNonCurrent ? prev : nextShowNonCurrent));
     } catch {
       // Keep calculated defaults on parse failure
     }
@@ -443,12 +477,9 @@ export default function TimetableScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void loadPersistedPeriods();
-    }, [loadPersistedPeriods]),
+      void loadPersistedGridPrefs();
+    }, [loadPersistedGridPrefs]),
   );
-
-  const selectedCourses = useMemo(() => coursesForWeek(courses, selectedWeek), [courses, selectedWeek]);
-  const timetable = useMemo(() => coursesToTimetable(selectedCourses), [selectedCourses]);
 
   // Today's weekday: Date.getDay() is 0=Sunday..6=Saturday while WEEK_DAYS
   // is Monday-first. Recomputed every render (cheap); the AppState
@@ -527,18 +558,6 @@ export default function TimetableScreen() {
     : snapPhase === 'pending-snap'
       ? (snapDir === 'next' ? selectedWeek : (selectedWeek + 2 <= semesterWeeks ? selectedWeek + 2 : null))
       : (selectedWeek < semesterWeeks ? selectedWeek + 1 : null);
-  // Pre-mounted neighbor panels: courses + positioned layout, same shape
-  // as the current week's so the panel renderer is shared.
-  const leftCourses = useMemo(
-    () => (neighborLeft === null ? [] : coursesForWeek(courses, neighborLeft)),
-    [courses, neighborLeft],
-  );
-  const rightCourses = useMemo(
-    () => (neighborRight === null ? [] : coursesForWeek(courses, neighborRight)),
-    [courses, neighborRight],
-  );
-  const leftTimetable = useMemo(() => coursesToTimetable(leftCourses), [leftCourses]);
-  const rightTimetable = useMemo(() => coursesToTimetable(rightCourses), [rightCourses]);
 
     // The unified pan: shared values + gesture live inside the hook (hook
   // scope keeps the React-Compiler rules happy; options re-run the hook
@@ -778,33 +797,41 @@ export default function TimetableScreen() {
     });
   };
 
-  // Build positioned courses per day for absolute layout (pure helper so
-  // both the current and neighbor panels share it).
-  const buildPositioned = useCallback((dayMap: TimetableData) => {
-    const result: Record<string, { top: number; height: number; course: ScheduledCourse }[]> = {};
-    WEEK_DAYS.forEach(day => {
-      const dayCourses = dayMap[day];
-      const positioned = dayCourses
-              .map(course => {
-                const meta = getTimeSlotMeta(course.timeSlot);
-                if (!meta) return null;
-                // Use the authoritative startPeriod / duration written by
-                // the importer so non-standard spans (e.g. `5-7节`) render at
-                // the right row and don't overlap adjacent courses.
-                const startPeriod = course.startPeriod ?? meta.start;
-                const duration = course.duration ?? meta.duration;
-                const top = (startPeriod - 1) * SLOT_BASE_HEIGHT + GAP;
-                const height = duration * SLOT_BASE_HEIGHT - GAP * 2;
-                return { top, height: Math.max(height, 56), course };
-              })
-              .filter((v): v is { top: number; height: number; course: ScheduledCourse } => v !== null);
-      result[day] = positioned;
-    });
+  // Build positioned courses per day for a given week. When `showNonCurrentWeek`
+  // is enabled, non-current-week courses are emitted first (lower z-index) so
+  // current-week courses always take visual priority on overlapping slots.
+  const buildPositionedForWeek = useCallback((week: number | null): Record<string, PositionedCourse[]> => {
+    const result: Record<string, PositionedCourse[]> = {};
+    WEEK_DAYS.forEach(day => { result[day] = []; });
+    if (week === null) return result;
+
+    const toPositioned = (course: ScheduledCourse, isNonCurrentWeek: boolean): PositionedCourse | null => {
+      const meta = getTimeSlotMeta(course.timeSlot);
+      if (!meta) return null;
+      const startPeriod = course.startPeriod ?? meta.start;
+      const duration = course.duration ?? meta.duration;
+      const top = (startPeriod - 1) * SLOT_BASE_HEIGHT + GAP;
+      const height = duration * SLOT_BASE_HEIGHT - GAP * 2;
+      return { top, height: Math.max(height, 56), course, isNonCurrentWeek };
+    };
+
+    if (showNonCurrentWeek) {
+      for (const course of courses) {
+        if (course.weekList?.includes(week)) continue;
+        const item = toPositioned(course, true);
+        if (item) result[course.day].push(item);
+      }
+    }
+    for (const course of coursesForWeek(courses, week)) {
+      const item = toPositioned(course, false);
+      if (item) result[course.day].push(item);
+    }
     return result;
-  }, []);
-  const positionedCourses = useMemo(() => buildPositioned(timetable), [buildPositioned, timetable]);
-  const leftPositioned = useMemo(() => buildPositioned(leftTimetable), [buildPositioned, leftTimetable]);
-  const rightPositioned = useMemo(() => buildPositioned(rightTimetable), [buildPositioned, rightTimetable]);
+  }, [courses, showNonCurrentWeek]);
+
+  const positionedCourses = useMemo(() => buildPositionedForWeek(selectedWeek), [buildPositionedForWeek, selectedWeek]);
+  const leftPositioned = useMemo(() => buildPositionedForWeek(neighborLeft), [buildPositionedForWeek, neighborLeft]);
+  const rightPositioned = useMemo(() => buildPositionedForWeek(neighborRight), [buildPositionedForWeek, neighborRight]);
 
   if (!isHydrated) return <ThemedView style={styles.center}><ThemedText>正在读取课表...</ThemedText></ThemedView>;
 
@@ -830,7 +857,7 @@ export default function TimetableScreen() {
         <View style={styles.header}>
           <View style={styles.headerLeft}>
             <ThemedText themeColor="textSecondary" style={styles.summaryText}>
-              {courses.length ? `${displayCount} 门课程 · 第 ${displayWeek} 周` : '点击空白格手动添加课程，请先在设置中确定周数和节数'}
+              {courses.length ? `${displayCount} 门课程 · 第 ${displayWeek} 周` : `暂无课程 · 第 ${displayWeek} 周`}
             </ThemedText>
           </View>
           <View style={styles.headerRight}>
@@ -951,6 +978,52 @@ export default function TimetableScreen() {
               </View>
               </View>
             </Animated.View>
+            {courses.length === 0 && dismissedEmptyProfileId !== activeProfileId && (
+              <View style={styles.emptyGuideOverlay} pointerEvents="box-none">
+                <ThemedView
+                  type="backgroundElement"
+                  style={[styles.emptyGuideCard, { borderColor: theme.textSecondary + '33' }]}
+                >
+                  <View style={styles.emptyGuideHeader}>
+                    <Ionicons name="calendar-outline" size={20} color="#4A90D9" />
+                    <ThemedText type="subtitle" style={styles.emptyGuideTitle}>当前课表还是空的</ThemedText>
+                    <Pressable
+                      onPress={() => setDismissedEmptyProfileId(activeProfileId)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="关闭空状态引导"
+                    >
+                      <Ionicons name="close" size={18} color={theme.textSecondary} />
+                    </Pressable>
+                  </View>
+                  <ThemedText type="small" themeColor="textSecondary" style={styles.emptyGuideHint}>
+                    你可以从教务系统或课表文件一键导入，也可以直接点击空白格手动排课。
+                  </ThemedText>
+                  <View style={styles.emptyGuideActions}>
+                    <Pressable
+                      onPress={() => router.push('/import')}
+                      style={[styles.emptyGuidePrimaryBtn, { backgroundColor: '#4A90D9' }]}
+                      accessibilityRole="button"
+                      accessibilityLabel="去导入课表"
+                    >
+                      <Ionicons name="cloud-upload-outline" size={15} color="#FFFFFF" />
+                      <ThemedText type="smallBold" style={styles.emptyGuidePrimaryText}>去导入课表</ThemedText>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        setDismissedEmptyProfileId(activeProfileId);
+                        setCreatingDraft({ day: WEEK_DAYS[0], startPeriod: 1, endPeriod: 2, week: selectedWeek });
+                      }}
+                      style={[styles.emptyGuideSecondaryBtn, { borderColor: theme.textSecondary + '55', backgroundColor: theme.background }]}
+                      accessibilityRole="button"
+                      accessibilityLabel="手动添加第一节课"
+                    >
+                      <ThemedText type="smallBold">手动添加第一节课</ThemedText>
+                    </Pressable>
+                  </View>
+                </ThemedView>
+              </View>
+            )}
             </View>
           </GestureDetector>
                 {lastReport && lastReport.warnings.length > 0 && (
@@ -1272,6 +1345,50 @@ const styles = StyleSheet.create({
   weekTotal: { fontSize: 10, marginLeft: 0 },
 
   empty: { padding: Spacing.four, gap: Spacing.two, alignItems: 'center' },
+  emptyGuideOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.four,
+    zIndex: 20,
+  },
+  emptyGuideCard: {
+    width: '100%',
+    maxWidth: 310,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: Spacing.three,
+    gap: Spacing.two,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  emptyGuideHeader: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  emptyGuideTitle: { flex: 1, fontSize: 16 },
+  emptyGuideHint: { lineHeight: 18 },
+  emptyGuideActions: { gap: Spacing.two, marginTop: Spacing.one },
+  emptyGuidePrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: Spacing.two + 2,
+    borderRadius: Spacing.two,
+  },
+  emptyGuidePrimaryText: { color: '#FFFFFF' },
+  emptyGuideSecondaryBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.two + 1,
+    borderRadius: Spacing.two,
+    borderWidth: 1,
+  },
   panSurface: { flex: 1, overflow: 'hidden' as const },
   weekStrip: { position: 'relative' as const, alignItems: 'flex-start' as const },
   panelSlot: {},

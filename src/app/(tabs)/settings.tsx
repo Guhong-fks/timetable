@@ -2,7 +2,7 @@ import { LeadMinutesModal } from '@/components/LeadMinutesModal';
 import { PeriodScheduleModal } from '@/components/PeriodScheduleModal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { NOTIFICATION_ENABLED_KEY, NOTIFICATION_LEAD_MINUTES_KEY, PERIOD_DURATIONS_KEY, PERIOD_TIMES_KEY } from '@/constants/storage-keys';
+import { NOTIFICATION_ENABLED_KEY, NOTIFICATION_LEAD_MINUTES_KEY, PERIOD_DURATIONS_KEY, PERIOD_TIMES_KEY, SHOW_NON_CURRENT_WEEK_KEY } from '@/constants/storage-keys';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import {
   applyHotUpdate,
@@ -21,7 +21,7 @@ import {
   scheduleAllNotifications,
 } from '@/lib/notifications';
 import { createDefaultPeriodDurations, createDefaultPeriodTimes } from '@/lib/period-format';
-import { setStoredValue } from '@/lib/storage';
+import { getStoredValue, setStoredValue } from '@/lib/storage';
 import { sendTestNotification } from '@/lib/test-notification';
 import { checkForUpdates, getCurrentVersion, UpdateCheckError } from '@/lib/update-check';
 import { getCurrentWeek, writeWidgetData, type WidgetCourseData } from '@/lib/widget-data';
@@ -51,6 +51,7 @@ export default function SettingsScreen() {
   const [scheduleModalVisible, setScheduleModalVisible] = useState(false);
   const [periodTimes, setPeriodTimes] = useState<Record<number, string>>(() => createDefaultPeriodTimes(20));
   const [periodDurations, setPeriodDurations] = useState<Record<number, number>>(() => createDefaultPeriodDurations(20));
+  const [showNonCurrentWeek, setShowNonCurrentWeek] = useState(false);
   const [currentVersion] = useState(() => getCurrentVersion());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
@@ -59,16 +60,31 @@ export default function SettingsScreen() {
   const [updateChannel] = useState(() => getUpdateChannel());
   const [runtimeVersion] = useState(() => getRuntimeVersion());
 
-  // 加载通知与作息时间设置
+  // 加载通知、作息时间与课表显示设置
   useEffect(() => {
     void (async () => {
-      const prefs = await loadPeriodSchedule();
+      const [prefs, savedShowNonCurrent] = await Promise.all([
+        loadPeriodSchedule(),
+        getStoredValue(SHOW_NON_CURRENT_WEEK_KEY),
+      ]);
       setNotificationsEnabled(prefs.enabled);
       setLeadMinutes(prefs.leadMinutes);
       setPeriodTimes({ ...createDefaultPeriodTimes(20), ...prefs.periodTimes });
       setPeriodDurations({ ...createDefaultPeriodDurations(20), ...prefs.periodDurations });
+      if (savedShowNonCurrent !== null) {
+        try {
+          setShowNonCurrentWeek(Boolean(JSON.parse(savedShowNonCurrent)));
+        } catch {
+          setShowNonCurrentWeek(false);
+        }
+      }
     })();
   }, []);
+
+  const toggleShowNonCurrentWeek = async (next: boolean) => {
+    setShowNonCurrentWeek(next);
+    await setStoredValue(SHOW_NON_CURRENT_WEEK_KEY, JSON.stringify(next));
+  };
 
   /** 用指定提前分钟数重排所有课程通知（仅在通知开启且有课表时生效）。
    * 作为一个调度批次运行：与 TimetableContext 的增量 effect 共享同一 epoch
@@ -456,6 +472,20 @@ export default function SettingsScreen() {
                 <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
               </View>
             </Pressable>
+
+            <View style={[styles.optionRow, styles.nonCurrentRow]}>
+              <View style={styles.scheduleEntryInfo}>
+                <ThemedText>显示非本周课程（灰显）</ThemedText>
+                <ThemedText themeColor="textSecondary" style={styles.fileInfo}>
+                  开启后在空白时段以虚线灰底预览其他周次课程
+                </ThemedText>
+              </View>
+              <Switch
+                value={showNonCurrentWeek}
+                onValueChange={(v) => void toggleShowNonCurrentWeek(v)}
+                accessibilityLabel="显示非本周课程"
+              />
+            </View>
           </ThemedView>
 
           <ThemedView type="backgroundElement" style={styles.section}>
@@ -646,6 +676,13 @@ const styles = StyleSheet.create({
   },
   scheduleEntryInfo: { flex: 1, gap: 2 },
   scheduleEntryRight: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  nonCurrentRow: {
+    paddingTop: Spacing.two,
+    marginTop: Spacing.one,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(128,128,128,0.25)',
+    gap: Spacing.two,
+  },
   customButton: { paddingHorizontal: Spacing.three, paddingVertical: Spacing.one + 2, borderRadius: 999, borderWidth: 1, borderColor: '#4A90D9' },
   customButtonText: { color: '#4A90D9', fontWeight: '600' },
   checkUpdateBtn: { paddingHorizontal: Spacing.three, paddingVertical: Spacing.one + 2, borderRadius: 999, borderWidth: 1, borderColor: '#4A90D9' },
