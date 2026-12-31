@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Text } from 'react-native';
+import { Text, TextInput } from 'react-native';
 import { ImportPreview } from '@/components/ImportPreview';
 import { WeekDay, TimeSlot, type ScheduledCourse } from '@/types/timetable';
 import type { ReportWarning } from '@/lib/reporting/types';
@@ -39,7 +39,18 @@ function textContent(renderer: TestRenderer.ReactTestRenderer): string {
     .join(' ');
 }
 
-describe('ImportPreview diagnostics', () => {
+function findClickableByText(renderer: TestRenderer.ReactTestRenderer, needle: string) {
+  const clickables = renderer.root.findAll((n) => typeof n.props.onPress === 'function');
+  return clickables.find((node) =>
+    node.findAllByType(Text).some((t) => {
+      const c = t.props.children;
+      const str = Array.isArray(c) ? c.join('') : String(c ?? '');
+      return str.includes(needle);
+    }),
+  );
+}
+
+describe('ImportPreview diagnostics & import targets', () => {
   it('shows row-level parser warnings before the user commits the import', () => {
     const reportWarning: ReportWarning = {
       category: 'cell',
@@ -55,6 +66,7 @@ describe('ImportPreview diagnostics', () => {
           courses={[COURSE]}
           report={{ warnings: [reportWarning], suggestions: [] }}
           fileName="WakeUp.csv"
+          activeProfileName="主课表"
           onCommit={jest.fn()}
           onCancel={jest.fn()}
         />,
@@ -63,5 +75,67 @@ describe('ImportPreview diagnostics', () => {
 
     expect(textContent(renderer)).toContain('CSV 第 3 行：星期必须是 1-7');
     expect(textContent(renderer)).toContain('解析报告含 1 条提示');
+    expect(textContent(renderer)).toContain('覆盖当前课表（主课表）');
+  });
+
+  it('commits with replace mode by default', () => {
+    const onCommit = jest.fn();
+    let renderer!: TestRenderer.ReactTestRenderer;
+
+    act(() => {
+      renderer = TestRenderer.create(
+        <ImportPreview
+          courses={[COURSE]}
+          report={{ warnings: [], suggestions: [] }}
+          fileName="2026秋季课表.xlsx"
+          activeProfileName="主课表"
+          onCommit={onCommit}
+          onCancel={jest.fn()}
+        />,
+      );
+    });
+
+    const commitBtn = findClickableByText(renderer, '导入 1 门课程');
+    expect(commitBtn).toBeDefined();
+    act(() => { commitBtn!.props.onPress(); });
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit.mock.calls[0][0]).toHaveLength(1);
+    expect(onCommit.mock.calls[0][1]).toEqual({ mode: 'replace' });
+  });
+
+  it('commits with create mode and custom profile name when selected', () => {
+    const onCommit = jest.fn();
+    let renderer!: TestRenderer.ReactTestRenderer;
+
+    act(() => {
+      renderer = TestRenderer.create(
+        <ImportPreview
+          courses={[COURSE]}
+          report={{ warnings: [], suggestions: [] }}
+          fileName="2026秋季课表.xlsx"
+          activeProfileName="主课表"
+          onCommit={onCommit}
+          onCancel={jest.fn()}
+        />,
+      );
+    });
+
+    const createOption = findClickableByText(renderer, '新建课表并导入');
+    expect(createOption).toBeDefined();
+    act(() => { createOption!.props.onPress(); });
+
+    const nameInput = renderer.root.findAllByType(TextInput).find((i) => i.props.accessibilityLabel === '新课表名称');
+    expect(nameInput).toBeDefined();
+    expect(nameInput!.props.value).toBe('2026秋季课表');
+
+    act(() => { nameInput!.props.onChangeText('大三上学期'); });
+
+    const commitBtn = findClickableByText(renderer, '新建并导入 1 门课程');
+    expect(commitBtn).toBeDefined();
+    act(() => { commitBtn!.props.onPress(); });
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit.mock.calls[0][1]).toEqual({ mode: 'create', profileName: '大三上学期' });
   });
 });

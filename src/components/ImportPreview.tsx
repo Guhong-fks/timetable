@@ -19,14 +19,25 @@ import { useTheme } from '@/hooks/use-theme';
 import { WEEK_DAY_LABELS, type ScheduledCourse } from '@/types/timetable';
 import type { ReportWarning } from '@/lib/reporting/types';
 
+export type ImportTargetOption =
+  | { mode: 'replace' }
+  | { mode: 'create'; profileName: string };
+
 export interface ImportPreviewProps {
   /** Parsed courses straight from the recognizer (pre-store). */
   courses: ScheduledCourse[];
   /** Parser warnings for the context banner. */
   report: { warnings: ReportWarning[]; suggestions: string[] };
   fileName: string;
-  onCommit: (kept: ScheduledCourse[]) => void;
+  /** Name of the currently active timetable profile (for replace warning copy). */
+  activeProfileName?: string;
+  onCommit: (kept: ScheduledCourse[], target: ImportTargetOption) => void;
   onCancel: () => void;
+}
+
+function defaultProfileNameFromFile(fileName: string): string {
+  const stripped = fileName.replace(/\.(docx|doc|xlsx|ics|csv)$/i, '').trim();
+  return stripped || '新课表';
 }
 
 interface RowState {
@@ -41,10 +52,13 @@ export function ImportPreview({
   courses,
   report,
   fileName,
+  activeProfileName = '我的课表',
   onCommit,
   onCancel,
 }: ImportPreviewProps) {
   const theme = useTheme();
+  const [targetMode, setTargetMode] = useState<'replace' | 'create'>('replace');
+  const [newProfileName, setNewProfileName] = useState(() => defaultProfileNameFromFile(fileName));
   const [rows, setRows] = useState<RowState[]>(() =>
     courses.map((course) => ({
       course,
@@ -78,7 +92,11 @@ export function ImportPreview({
         location: { address: r.location.trim() },
         teacher: { name: r.teacher.trim() },
       }));
-    onCommit(kept);
+    const target: ImportTargetOption =
+      targetMode === 'create'
+        ? { mode: 'create', profileName: newProfileName.trim() || defaultProfileNameFromFile(fileName) }
+        : { mode: 'replace' };
+    onCommit(kept, target);
   };
 
   const border = theme.textSecondary + '55';
@@ -162,23 +180,75 @@ export function ImportPreview({
           </ThemedView>
         ))}
       </ScrollView>
-      <ThemedView type="backgroundElement" style={styles.footer}>
-        <Pressable onPress={onCancel} style={[styles.footerBtn, { borderColor: border }]}>
-          <ThemedText themeColor="textSecondary">放弃</ThemedText>
-        </Pressable>
-        <Pressable
-          onPress={commit}
-          disabled={includedCount === 0}
-          style={[
-            styles.footerBtn,
-            styles.commitBtn,
-            { backgroundColor: '#208AEF', opacity: includedCount === 0 ? 0.4 : 1 },
-          ]}
-        >
-          <ThemedText style={{ color: '#FFFFFF', fontWeight: '700' }}>
-            导入 {includedCount} 门课程
-          </ThemedText>
-        </Pressable>
+      <ThemedView type="backgroundElement" style={styles.footerWrap}>
+        <View style={styles.targetSection}>
+          <View style={styles.targetModeRow}>
+            <Pressable
+              onPress={() => setTargetMode('replace')}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: targetMode === 'replace' }}
+              style={[
+                styles.targetOption,
+                { borderColor: targetMode === 'replace' ? '#208AEF' : border, backgroundColor: targetMode === 'replace' ? 'rgba(32,138,239,0.12)' : theme.background },
+              ]}
+            >
+              <Ionicons
+                name={targetMode === 'replace' ? 'radio-button-on' : 'radio-button-off'}
+                size={16}
+                color={targetMode === 'replace' ? '#208AEF' : theme.textSecondary}
+              />
+              <ThemedText type="small" numberOfLines={1} style={styles.targetOptionText}>
+                覆盖当前课表（{activeProfileName}）
+              </ThemedText>
+            </Pressable>
+            <Pressable
+              onPress={() => setTargetMode('create')}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: targetMode === 'create' }}
+              style={[
+                styles.targetOption,
+                { borderColor: targetMode === 'create' ? '#208AEF' : border, backgroundColor: targetMode === 'create' ? 'rgba(32,138,239,0.12)' : theme.background },
+              ]}
+            >
+              <Ionicons
+                name={targetMode === 'create' ? 'radio-button-on' : 'radio-button-off'}
+                size={16}
+                color={targetMode === 'create' ? '#208AEF' : theme.textSecondary}
+              />
+              <ThemedText type="small" numberOfLines={1} style={styles.targetOptionText}>
+                新建课表并导入
+              </ThemedText>
+            </Pressable>
+          </View>
+          {targetMode === 'create' && (
+            <TextInput
+              value={newProfileName}
+              onChangeText={setNewProfileName}
+              placeholder="输入新课表名称"
+              placeholderTextColor={theme.textSecondary}
+              accessibilityLabel="新课表名称"
+              style={[styles.input, { color: theme.text, borderColor: border, backgroundColor: theme.background }]}
+            />
+          )}
+        </View>
+        <View style={styles.footer}>
+          <Pressable onPress={onCancel} style={[styles.footerBtn, { borderColor: border }]}>
+            <ThemedText themeColor="textSecondary">放弃</ThemedText>
+          </Pressable>
+          <Pressable
+            onPress={commit}
+            disabled={includedCount === 0}
+            style={[
+              styles.footerBtn,
+              styles.commitBtn,
+              { backgroundColor: '#208AEF', opacity: includedCount === 0 ? 0.4 : 1 },
+            ]}
+          >
+            <ThemedText style={{ color: '#FFFFFF', fontWeight: '700' }}>
+              {targetMode === 'create' ? `新建并导入 ${includedCount} 门课程` : `导入 ${includedCount} 门课程`}
+            </ThemedText>
+          </Pressable>
+        </View>
       </ThemedView>
     </ThemedView>
   );
@@ -206,12 +276,28 @@ const styles = StyleSheet.create({
   fieldRow: { flexDirection: 'row', gap: Spacing.two },
   flex1: { flex: 1 },
   teacherInput: { width: 96 },
+  footerWrap: {
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(128,128,128,0.25)',
+    padding: Spacing.three,
+    gap: Spacing.two,
+  },
+  targetSection: { gap: Spacing.two },
+  targetModeRow: { flexDirection: 'row', gap: Spacing.two },
+  targetOption: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.two,
+    borderRadius: Spacing.two,
+    borderWidth: 1,
+  },
+  targetOptionText: { flex: 1 },
   footer: {
     flexDirection: 'row',
     gap: Spacing.three,
-    padding: Spacing.four,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(128,128,128,0.25)',
   },
   footerBtn: {
     flex: 1,

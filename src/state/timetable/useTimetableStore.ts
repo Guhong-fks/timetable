@@ -11,6 +11,7 @@ interface TimetableStore {
   setHydrated: (v: boolean) => void;
   timetable: TimetableData;
   replaceCourses: (courses: ScheduledCourse[], name?: string, semesterStartDate?: string, report?: ImportReport) => void;
+  importToNewProfile: (profileName: string, courses: ScheduledCourse[], name?: string, semesterStartDate?: string, report?: ImportReport) => void;
   updateCourse: (id: string, patch: Partial<ScheduledCourse>) => void;
   addCourse: (course: Omit<ScheduledCourse, 'id'> & { id?: string }) => void;
   deleteCourses: (ids: string[]) => void;
@@ -134,6 +135,38 @@ export function useTimetableStore(): TimetableStore {
     setActiveProfileId(profile.id); setCourses([]); setImportedFileName(undefined); setSemesterStartDate(undefined); setAutoWeeks(DEFAULT_SEMESTER_WEEKS); setAutoPeriods(DEFAULT_MAX_PERIODS); setLastReport(undefined); setWeeksOverride(null); setPeriodOverride(null);
   }, []);
 
+  const importToNewProfile = useCallback((
+    profileName: string,
+    next: ScheduledCourse[],
+    fileName?: string,
+    startDate?: string,
+    report?: ImportReport,
+  ) => {
+    const clean = sanitizeCourses(next);
+    const nextWeeks = computeSemesterWeeks(clean);
+    const nextPeriods = computeMaxPeriods(clean);
+    const profile: TimetableProfile = {
+      id: createProfileId(),
+      name: profileName.trim() || '新课表',
+      courses: clean,
+      importedFileName: fileName,
+      semesterStartDate: startDate,
+      semesterWeeks: nextWeeks,
+      maxPeriods: nextPeriods,
+      lastReport: report,
+    };
+    setProfiles(current => [...current, profile]);
+    setActiveProfileId(profile.id);
+    setCourses(clean);
+    setImportedFileName(fileName);
+    setSemesterStartDate(startDate);
+    setAutoWeeks(nextWeeks);
+    setAutoPeriods(nextPeriods);
+    setWeeksOverride(null);
+    setPeriodOverride(null);
+    setLastReport(report);
+  }, []);
+
   const renameProfile = useCallback((id: string, name: string) => {
     const trimmed = name.trim(); if (!trimmed) return;
     setProfiles(current => current.map(p => p.id === id ? { ...p, name: trimmed } : p));
@@ -159,5 +192,5 @@ export function useTimetableStore(): TimetableStore {
     writeWidgetData(widgetCourses, getCurrentWeek(semesterStartDate), semesterStartDate);
   }, [isHydrated, courses, semesterStartDate]);
 
-  return { snapshot, isHydrated, setHydrated, timetable, replaceCourses, updateCourse, addCourse, deleteCourses, clearCourses, setSemesterStartDate: setSemesterStartDateForActive, setSemesterWeeks, setMaxPeriods, restoreManualBounds, dismissReport, profiles, activeProfileId, switchProfile, addProfile, renameProfile, deleteProfile, restoreSnapshot };
+  return { snapshot, isHydrated, setHydrated, timetable, replaceCourses, importToNewProfile, updateCourse, addCourse, deleteCourses, clearCourses, setSemesterStartDate: setSemesterStartDateForActive, setSemesterWeeks, setMaxPeriods, restoreManualBounds, dismissReport, profiles, activeProfileId, switchProfile, addProfile, renameProfile, deleteProfile, restoreSnapshot };
 }

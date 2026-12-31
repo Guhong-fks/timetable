@@ -1,9 +1,10 @@
 import { AhuImportModal } from '@/components/AhuImportModal';
 import { CjluImportModal } from '@/components/CjluImportModal';
 import { CugbImportModal } from '@/components/CugbImportModal';
-import { ImportPreview } from '@/components/ImportPreview';
+import { ImportPreview, type ImportTargetOption } from '@/components/ImportPreview';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { TimetableSwitcherModal } from '@/components/TimetableSwitcherModal';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { loadAhuCredentials } from '@/lib/importers/ahu-credentials';
@@ -73,11 +74,42 @@ function SchoolEntry({
   );
 }
 
+/** 由年/月/日拼出 ISO 'YYYY-MM-DD'；任一不合法返回 null（不提交存储）。
+ * 月份/日期允许 1-2 位（单数字自动补零），并按该月真实天数校验（含闰年）。 */
+function buildSemesterIso(year: string, month: string, day: string): string | null {
+  if (!/^\d{4}$/.test(year)) return null;
+  const y = Number(year);
+  if (!/^\d{1,2}$/.test(month)) return null;
+  const m = Number(month);
+  if (m < 1 || m > 12) return null;
+  if (!/^\d{1,2}$/.test(day)) return null;
+  const d = Number(day);
+  if (d < 1 || d > 31) return null;
+  const daysInMonth = new Date(y, m, 0).getDate();
+  if (d > daysInMonth) return null;
+  return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
 export default function ImportScreen() {
   const theme = useTheme();
   const input = useRef<HTMLInputElement | null>(null);
-  const { replaceCourses, clearCourses, courses, importedFileName, semesterStartDate, setSemesterStartDate, profiles, activeProfileId } = useTimetable();
+  const {
+    replaceCourses,
+    importToNewProfile,
+    clearCourses,
+    courses,
+    importedFileName,
+    semesterStartDate,
+    setSemesterStartDate,
+    profiles,
+    activeProfileId,
+    switchProfile,
+    addProfile,
+    renameProfile,
+    deleteProfile,
+  } = useTimetable();
   const activeProfileName = profiles.find(p => p.id === activeProfileId)?.name ?? '我的课表';
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
   const [ahuMode, setAhuMode] = useState<'import' | 'refresh' | null>(null);
@@ -97,6 +129,26 @@ export default function ImportScreen() {
   const [dateYear, setDateYear] = useState(initialSemesterParts?.year ?? '');
   const [dateMonth, setDateMonth] = useState(initialSemesterParts?.month ?? '');
   const [dateDay, setDateDay] = useState(initialSemesterParts?.day ?? '');
+  const [syncedProfileKey, setSyncedProfileKey] = useState(`${activeProfileId}|${semesterStartDate ?? ''}`);
+
+  // Keep date inputs synced when switching profiles or when semesterStartDate changes externally.
+  const currentProfileKey = `${activeProfileId}|${semesterStartDate ?? ''}`;
+  if (currentProfileKey !== syncedProfileKey) {
+    setSyncedProfileKey(currentProfileKey);
+    const currentInputIso = buildSemesterIso(dateYear, dateMonth, dateDay);
+    if (currentInputIso !== (semesterStartDate ?? null)) {
+      const m = (semesterStartDate ?? '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (m) {
+        setDateYear(m[1]);
+        setDateMonth(String(Number(m[2])));
+        setDateDay(String(Number(m[3])));
+      } else {
+        setDateYear('');
+        setDateMonth('');
+        setDateDay('');
+      }
+    }
+  }
   const [lastImportTime, setLastImportTime] = useState(0);
   /** Parsed-but-unconfirmed import; rendering this switches to the preview. */
   const [pending, setPending] = useState<PendingImport | null>(null);
@@ -172,13 +224,19 @@ export default function ImportScreen() {
   }
 
   /** Preview accepted → commit the (possibly edited) subset. */
-  const commitPending = (kept: ScheduledCourse[]) => {
+  const commitPending = (kept: ScheduledCourse[], target: ImportTargetOption) => {
     if (!pending) return;
     // .ics carries its own calendar: adopt the earliest DTSTART as the
     // semester start when the user hasn't set one — otherwise the grid
     // header shows no dates and ICS weeks degrade to 1..18.
-    const startDate = semesterStartDate ?? pending.inferredSemesterStart;
-    replaceCourses(kept, pending.fileName, startDate, pending.report);
+    const startDate = target.mode === 'create'
+      ? (buildSemesterIso(dateYear, dateMonth, dateDay) ?? pending.inferredSemesterStart)
+      : (semesterStartDate ?? pending.inferredSemesterStart);
+    if (target.mode === 'create') {
+      importToNewProfile(target.profileName, kept, pending.fileName, startDate, pending.report);
+    } else {
+      replaceCourses(kept, pending.fileName, startDate, pending.report);
+    }
     if (!semesterStartDate && startDate) {
       const parts = startDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
       if (parts) {
@@ -187,11 +245,15 @@ export default function ImportScreen() {
         setDateDay(String(Number(parts[3])));
       }
     }
-    const statusParts = [`已导入 ${kept.length} 门课程`];
+    const statusParts = [
+      target.mode === 'create'
+        ? `已新建课表“${target.profileName}”并导入 ${kept.length} 门课程`
+        : `已导入 ${kept.length} 门课程`,
+    ];
     if (pending.report.warnings.length) {
       statusParts.push(`（${pending.report.warnings.length} 条警告，请查看课表底部详情）`);
     }
-    if (!semesterStartDate && startDate) {
+    if (!semesterStartDate && startDate && pending.inferredSemesterStart === startDate) {
       // .ics 无用户学期起点时采用了日历推断值 — 显式提示，避免用户误以为
       // 是自己填的日期导致周次错位。
       statusParts.push(`学期开始日期已按日历推断为 ${startDate}，请核对`);
@@ -254,22 +316,6 @@ export default function ImportScreen() {
     }
   }
 
-  /** 由年/月/日拼出 ISO 'YYYY-MM-DD'；任一不合法返回 null（不提交存储）。
-   * 月份/日期允许 1-2 位（单数字自动补零），并按该月真实天数校验（含闰年）。 */
-  const buildSemesterIso = (year: string, month: string, day: string): string | null => {
-    if (!/^\d{4}$/.test(year)) return null;
-    const y = Number(year);
-    if (!/^\d{1,2}$/.test(month)) return null;
-    const m = Number(month);
-    if (m < 1 || m > 12) return null;
-    if (!/^\d{1,2}$/.test(day)) return null;
-    const d = Number(day);
-    if (d < 1 || d > 31) return null;
-    const daysInMonth = new Date(y, m, 0).getDate();
-    if (d > daysInMonth) return null;
-    return `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-  };
-
   // 三个输入框各自 onChange：剥离非数字并限长，三者拼出合法 ISO 才写入 store。
   const handleYearChange = (text: string) => {
     const digits = text.replace(/\D/g, '').slice(0, 4);
@@ -311,6 +357,7 @@ export default function ImportScreen() {
         courses={pending.courses}
         report={pending.report}
         fileName={pending.fileName}
+        activeProfileName={activeProfileName}
         onCommit={commitPending}
         onCancel={() => setPending(null)}
       />
@@ -322,6 +369,24 @@ export default function ImportScreen() {
       <SafeAreaView style={styles.safe}>
         <ScrollView contentContainerStyle={styles.content}>
           <ThemedText type="title">导入课表</ThemedText>
+
+          <ThemedView type="backgroundElement" style={styles.targetBanner}>
+            <View style={styles.targetBannerInfo}>
+              <ThemedText type="small" themeColor="textSecondary">当前导入目标</ThemedText>
+              <ThemedText type="smallBold" numberOfLines={1}>
+                {activeProfileName}（已有 {courses.length} 门课程）
+              </ThemedText>
+            </View>
+            <Pressable
+              onPress={() => setSwitcherOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="切换目标课表"
+              style={[styles.targetSwitchBtn, { borderColor: '#208AEF' }]}
+            >
+              <Ionicons name="albums-outline" size={14} color="#208AEF" />
+              <ThemedText style={styles.targetSwitchText}>切换</ThemedText>
+            </Pressable>
+          </ThemedView>
           <ThemedText themeColor="textSecondary">
             选择你的课表文件（.docx / .doc / .xlsx / .ics / .csv），解析后可预览确认。建议导入 Word 文件前先删除课表以外的无关信息。
           </ThemedText>
@@ -637,6 +702,18 @@ export default function ImportScreen() {
             }}
           />
         )}
+        {switcherOpen && (
+          <TimetableSwitcherModal
+            visible={switcherOpen}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onSwitch={switchProfile}
+            onAdd={addProfile}
+            onRename={renameProfile}
+            onDelete={deleteProfile}
+            onClose={() => setSwitcherOpen(false)}
+          />
+        )}
       </SafeAreaView>
     </ThemedView>
   );
@@ -647,6 +724,25 @@ const styles = StyleSheet.create({
   safe: { flex: 1, maxWidth: MaxContentWidth, width: '100%', alignSelf: 'center' },
   content: { padding: Spacing.four, gap: Spacing.three },
   section: { padding: Spacing.three, borderRadius: Spacing.two, gap: Spacing.two, marginBottom: Spacing.two },
+  targetBanner: {
+    padding: Spacing.three,
+    borderRadius: Spacing.two,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Spacing.two,
+  },
+  targetBannerInfo: { flex: 1, minWidth: 0, gap: 2 },
+  targetSwitchBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.one + 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  targetSwitchText: { color: '#208AEF', fontWeight: '600', fontSize: 13 },
   schoolList: { padding: Spacing.three, borderRadius: Spacing.two, gap: Spacing.three, marginBottom: Spacing.two },
   schoolPickerButton: { padding: Spacing.three, borderRadius: Spacing.two, borderWidth: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   schoolPickerInfo: { flex: 1 },

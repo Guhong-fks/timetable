@@ -32,6 +32,13 @@ interface ContextValue {
     semesterStartDate?: string,
     report?: ImportReport,
   ) => void;
+  importToNewProfile: (
+    profileName: string,
+    courses: ScheduledCourse[],
+    name?: string,
+    semesterStartDate?: string,
+    report?: ImportReport,
+  ) => void;
   updateCourse: (id: string, patch: Partial<ScheduledCourse>) => void;
   addCourse: (course: Omit<ScheduledCourse, 'id'> & { id?: string }) => void;
   deleteCourses: (ids: string[]) => void;
@@ -178,6 +185,7 @@ export function TimetableProvider({ children }: PropsWithChildren) {
       maxPeriods: store.snapshot.maxPeriods,
       lastReport: store.snapshot.lastReport,
       replaceCourses: store.replaceCourses,
+      importToNewProfile: store.importToNewProfile,
       updateCourse: store.updateCourse,
       addCourse: store.addCourse,
       deleteCourses: store.deleteCourses,
@@ -203,6 +211,7 @@ export function TimetableProvider({ children }: PropsWithChildren) {
       store.timetable,
       store.isHydrated,
       store.replaceCourses,
+      store.importToNewProfile,
       store.updateCourse,
       store.addCourse,
       store.deleteCourses,
