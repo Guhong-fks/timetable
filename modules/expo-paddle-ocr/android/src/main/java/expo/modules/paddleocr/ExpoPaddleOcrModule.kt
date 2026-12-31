@@ -33,11 +33,9 @@ class ExpoPaddleOcrModule : Module() {
       }
     }
 
-    AsyncFunction("release") Coroutine {
-      withContext(Dispatchers.Default) {
-        engine?.release()
-        engine = null
-      }
+    AsyncFunction("release") {
+      engine?.release()
+      engine = null
     }
 
     OnDestroy {
