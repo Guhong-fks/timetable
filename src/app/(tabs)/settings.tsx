@@ -34,7 +34,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function SettingsScreen() {
   const { mode, setMode } = useAppTheme();
-  const { clearCourses, courses, importedFileName, semesterStartDate, semesterWeeks, maxPeriods, setSemesterWeeks, setMaxPeriods } = useTimetable();
+  const { clearCourses, courses, importedFileName, semesterStartDate, semesterWeeks, maxPeriods, setSemesterWeeks, setMaxPeriods, profiles, activeProfileId } = useTimetable();
+  const activeProfileName = profiles.find(p => p.id === activeProfileId)?.name ?? '我的课表';
   const {
     bgImageUri, bgOpacity, cardOpacity, splashImageUri,
     pickBgImage, resetBgImage, setBgOpacity, setCardOpacity,
@@ -134,6 +135,20 @@ export default function SettingsScreen() {
     } catch (error) {
       Alert.alert('错误', '发送测试通知失败：' + (error as Error).message);
     }
+  };
+
+  const handleClearCourses = () => {
+    const message = `确定清空“${activeProfileName}”中的全部 ${courses.length} 门课程及开学日期设置吗？此操作不可撤销。`;
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(message)) {
+        clearCourses();
+      }
+      return;
+    }
+    Alert.alert('清空当前课表', message, [
+      { text: '取消', style: 'cancel' },
+      { text: '确认清空', style: 'destructive', onPress: clearCourses },
+    ]);
   };
 
   /** 下载热更新并重启应用（下载期间按钮显示"更新中…"，重启后新版本即刻生效）。 */
@@ -442,7 +457,7 @@ export default function SettingsScreen() {
               共 {courses.length} 门课程
             </ThemedText>
             {courses.length > 0 && (
-              <Pressable onPress={clearCourses} style={styles.destructiveButton}>
+              <Pressable onPress={handleClearCourses} style={styles.destructiveButton}>
                 <Ionicons name="trash-outline" size={16} color="#E57373" style={styles.destructiveIcon} />
                 <ThemedText style={styles.destructiveText}>清空所有课程数据</ThemedText>
               </Pressable>

@@ -17,7 +17,7 @@ import type { ScheduledCourse } from '@/types/timetable';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 interface PendingImport {
@@ -76,7 +76,8 @@ function SchoolEntry({
 export default function ImportScreen() {
   const theme = useTheme();
   const input = useRef<HTMLInputElement | null>(null);
-  const { replaceCourses, clearCourses, courses, importedFileName, semesterStartDate, setSemesterStartDate } = useTimetable();
+  const { replaceCourses, clearCourses, courses, importedFileName, semesterStartDate, setSemesterStartDate, profiles, activeProfileId } = useTimetable();
+  const activeProfileName = profiles.find(p => p.id === activeProfileId)?.name ?? '我的课表';
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
   const [ahuMode, setAhuMode] = useState<'import' | 'refresh' | null>(null);
@@ -287,6 +288,20 @@ export default function ImportScreen() {
     setDateDay(digits);
     const iso = buildSemesterIso(dateYear, dateMonth, digits);
     if (iso) setSemesterStartDate(iso);
+  };
+
+  const handleClearCourses = () => {
+    const message = `确定清空“${activeProfileName}”中的全部 ${courses.length} 门课程及开学日期设置吗？此操作不可撤销。`;
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(message)) {
+        clearCourses();
+      }
+      return;
+    }
+    Alert.alert('清空当前课表', message, [
+      { text: '取消', style: 'cancel' },
+      { text: '确认清空', style: 'destructive', onPress: clearCourses },
+    ]);
   };
 
   // ---- Preview mode: the parse succeeded; confirm before committing. ----
@@ -509,7 +524,7 @@ export default function ImportScreen() {
             未填写时所有课程按第 1-18 周导入，可再导一次对齐。各课程的上课节次、地点、教师从导出内容自动识别，
             个别课程的时间可能与原 App 有出入，导入后可逐条核对修改。
           </ThemedText>
-          {!!courses.length && <Pressable onPress={clearCourses} style={[styles.clear, { borderColor: theme.textSecondary + '55' }]}><Ionicons name="trash-outline" size={16} color={theme.textSecondary} style={styles.clearIcon} /><ThemedText themeColor="textSecondary">清空当前课表</ThemedText></Pressable>}
+          {!!courses.length && <Pressable onPress={handleClearCourses} style={[styles.clear, { borderColor: theme.textSecondary + '55' }]}><Ionicons name="trash-outline" size={16} color={theme.textSecondary} style={styles.clearIcon} /><ThemedText themeColor="textSecondary">清空当前课表</ThemedText></Pressable>}
         </ScrollView>
         {Platform.OS === 'android' && ahuMode && (
           <AhuImportModal
