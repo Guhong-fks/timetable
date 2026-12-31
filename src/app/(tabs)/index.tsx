@@ -22,12 +22,14 @@ import {
 } from '@/lib/period-format';
 import type { ReportWarning } from '@/lib/reporting/types';
 import { getStoredValue, setStoredValue } from '@/lib/storage';
+import { getCurrentWeek, writeWidgetData, type WidgetCourseData } from '@/lib/widget-data';
 import { useBackground } from '@/state/background-context';
 import { useDeepLink } from '@/state/deep-link-context';
 import type { ImportReport } from '@/state/timetable';
 import { useTimetable } from '@/state/timetable';
 import { coursesForWeek, coursesToTimetable, getTimeSlotMeta, periodsArray, TimeSlot, WEEK_DAY_LABELS, WEEK_DAYS, type ScheduledCourse, type TimetableData, type WeekDay } from '@/types/timetable';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from 'expo-router';
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { AppState, Image, Modal, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
@@ -356,7 +358,6 @@ export default function TimetableScreen() {
     const [creatingDraft, setCreatingDraft] = useState<{ day: WeekDay; startPeriod: number; endPeriod: number; week: number } | null>(null);
     const [periodTimes, setPeriodTimes] = useState<Record<number, string>>(() => createDefaultPeriodTimes(20));
     const [periodDurations, setPeriodDurations] = useState<Record<number, number>>(() => createDefaultPeriodDurations(20));
-    const [periodStorageLoaded, setPeriodStorageLoaded] = useState(false);
     const [selectedPeriod, setSelectedPeriod] = useState<number | null>(null);
     const [periodHourInput, setPeriodHourInput] = useState('');
     const [periodMinuteInput, setPeriodMinuteInput] = useState('');
@@ -419,34 +420,32 @@ export default function TimetableScreen() {
     return () => subscription.remove();
   }, [jumpToCurrentWeek]);
 
-  // Load persisted period times and durations (parallel — two independent
-  // storage reads; getStoredValue never rejects, so Promise.all is safe).
-  useEffect(() => {
-    void (async () => {
-      try {
-        const [saved, savedDurations] = await Promise.all([
-          getStoredValue(PERIOD_TIMES_KEY),
-          getStoredValue(PERIOD_DURATIONS_KEY),
-        ]);
-        if (saved) setPeriodTimes({ ...createDefaultPeriodTimes(20), ...JSON.parse(saved) });
-        if (savedDurations) setPeriodDurations({ ...createDefaultPeriodDurations(20), ...JSON.parse(savedDurations) });
-      } catch {
-        // Keep calculated defaults on parse failure
-      } finally {
-        setPeriodStorageLoaded(true);
+  // Load persisted period times & durations on mount and whenever returning
+  // to the timetable tab (picks up edits made in Settings -> 作息时间表).
+  const loadPersistedPeriods = useCallback(async () => {
+    try {
+      const [saved, savedDurations] = await Promise.all([
+        getStoredValue(PERIOD_TIMES_KEY),
+        getStoredValue(PERIOD_DURATIONS_KEY),
+      ]);
+      if (saved) {
+        const merged = { ...createDefaultPeriodTimes(20), ...JSON.parse(saved) };
+        setPeriodTimes(prev => (JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged));
       }
-    })();
+      if (savedDurations) {
+        const mergedDurations = { ...createDefaultPeriodDurations(20), ...JSON.parse(savedDurations) };
+        setPeriodDurations(prev => (JSON.stringify(prev) === JSON.stringify(mergedDurations) ? prev : mergedDurations));
+      }
+    } catch {
+      // Keep calculated defaults on parse failure
+    }
   }, []);
 
-  // Persist period times
-  useEffect(() => {
-    if (periodStorageLoaded) void setStoredValue(PERIOD_TIMES_KEY, JSON.stringify(periodTimes));
-  }, [periodTimes, periodStorageLoaded]);
-
-  // Persist period durations
-  useEffect(() => {
-    if (periodStorageLoaded) void setStoredValue(PERIOD_DURATIONS_KEY, JSON.stringify(periodDurations));
-  }, [periodDurations, periodStorageLoaded]);
+  useFocusEffect(
+    useCallback(() => {
+      void loadPersistedPeriods();
+    }, [loadPersistedPeriods]),
+  );
 
   const selectedCourses = useMemo(() => coursesForWeek(courses, selectedWeek), [courses, selectedWeek]);
   const timetable = useMemo(() => coursesToTimetable(selectedCourses), [selectedCourses]);
@@ -754,9 +753,29 @@ export default function TimetableScreen() {
     ) return;
     // Reassemble as zero-padded "HH:MM" so stored values keep their format.
     const time = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-    setPeriodTimes(current => ({ ...current, [selectedPeriod]: time }));
-    setPeriodDurations(current => ({ ...current, [selectedPeriod]: duration }));
+    const nextTimes = { ...periodTimes, [selectedPeriod]: time };
+    const nextDurations = { ...periodDurations, [selectedPeriod]: duration };
+    setPeriodTimes(nextTimes);
+    setPeriodDurations(nextDurations);
     setSelectedPeriod(null);
+    void Promise.all([
+      setStoredValue(PERIOD_TIMES_KEY, JSON.stringify(nextTimes)),
+      setStoredValue(PERIOD_DURATIONS_KEY, JSON.stringify(nextDurations)),
+    ]).then(() => {
+      const widgetCourses: WidgetCourseData[] = courses.map(c => ({
+        id: c.id,
+        name: c.name,
+        day: c.day,
+        timeSlot: c.timeSlot,
+        startPeriod: c.startPeriod,
+        endPeriod: c.endPeriod,
+        location: c.location,
+        teacher: c.teacher,
+        weekList: c.weekList,
+        isOddEven: c.isOddEven,
+      }));
+      return writeWidgetData(widgetCourses, getCurrentWeek(semesterStartDate), semesterStartDate);
+    });
   };
 
   // Build positioned courses per day for absolute layout (pure helper so

@@ -172,3 +172,129 @@ export function inspectSemesterStartDate(isoDate: string): {
     mondayIso: formatLocalDateKey(monday),
   };
 }
+
+/** Parse `"HH:MM"` (00:00..23:59) to minutes since midnight; returns null if invalid. */
+export function parseTimeToMinutes(value: string | undefined): number | null {
+  if (!value) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+/**
+ * Cascade period start times & durations from `basePeriod` through `maxPeriods`
+ * using a fixed lesson duration and break interval. Earlier periods (< basePeriod)
+ * are preserved from `currentTimes` / `currentDurations`.
+ */
+export function cascadePeriodTimes(
+  basePeriod: number,
+  startTime: string,
+  duration: number,
+  breakMinutes: number,
+  maxPeriods: number,
+  currentTimes: Record<number, string> = {},
+  currentDurations: Record<number, number> = {},
+): { periodTimes: Record<number, string>; periodDurations: Record<number, number> } {
+  const startMin = parseTimeToMinutes(startTime);
+  const clampedMax = Math.max(1, Math.min(20, Math.round(maxPeriods)));
+  const periodTimes: Record<number, string> = {
+    ...createDefaultPeriodTimes(Math.max(clampedMax, 20)),
+    ...currentTimes,
+  };
+  const periodDurations: Record<number, number> = {
+    ...createDefaultPeriodDurations(Math.max(clampedMax, 20)),
+    ...currentDurations,
+  };
+  if (
+    startMin === null ||
+    !Number.isInteger(basePeriod) ||
+    basePeriod < 1 ||
+    basePeriod > clampedMax ||
+    !Number.isInteger(duration) ||
+    duration < 1 ||
+    duration > 240 ||
+    !Number.isInteger(breakMinutes) ||
+    breakMinutes < 0 ||
+    breakMinutes > 180
+  ) {
+    return { periodTimes, periodDurations };
+  }
+
+  let cursor = startMin;
+  for (let p = basePeriod; p <= clampedMax; p++) {
+    periodTimes[p] = formatMinutes(cursor);
+    periodDurations[p] = duration;
+    cursor += duration + breakMinutes;
+  }
+  return { periodTimes, periodDurations };
+}
+
+export interface PeriodSchedulePreset {
+  id: string;
+  name: string;
+  description: string;
+  duration: number;
+  times: Record<number, string>;
+}
+
+/** Built-in reference schedules (users can apply then fine-tune any period). */
+export const PERIOD_SCHEDULE_PRESETS: readonly PeriodSchedulePreset[] = [
+  {
+    id: 'standard-45',
+    name: '标准 45 分钟',
+    description: '08:00 起，每节 45 分钟，课间 5 分钟（参考模板）',
+    duration: 45,
+    times: createDefaultPeriodTimes(20),
+  },
+  {
+    id: 'standard-50',
+    name: '标准 50 分钟',
+    description: '08:00 起，每节 50 分钟，含午休与晚课间隔（参考模板）',
+    duration: 50,
+    times: {
+      1: '08:00', 2: '08:55', 3: '10:00', 4: '10:55',
+      5: '14:00', 6: '14:55', 7: '16:00', 8: '16:55',
+      9: '19:00', 10: '19:55', 11: '20:50', 12: '21:45', 13: '22:40',
+    },
+  },
+  {
+    id: 'ahu-ref',
+    name: '安徽大学参考作息',
+    description: '08:20 起，每节 45 分钟，上午/下午/晚间分段（参考模板）',
+    duration: 45,
+    times: {
+      1: '08:20', 2: '09:15', 3: '10:20', 4: '11:15',
+      5: '14:00', 6: '14:55', 7: '15:50', 8: '16:45',
+      9: '19:00', 10: '19:55', 11: '20:50', 12: '21:45', 13: '22:40',
+    },
+  },
+];
+
+export function buildPresetSchedule(
+  presetId: string,
+  maxPeriods: number = 20,
+): { periodTimes: Record<number, string>; periodDurations: Record<number, number> } | null {
+  const preset = PERIOD_SCHEDULE_PRESETS.find(item => item.id === presetId);
+  if (!preset) return null;
+  const total = Math.max(20, Math.round(maxPeriods));
+  const periodTimes: Record<number, string> = {};
+  const periodDurations: Record<number, number> = {};
+  let lastMin = parseTimeToMinutes(preset.times[1]) ?? 8 * 60;
+  for (let p = 1; p <= total; p++) {
+    const explicit = preset.times[p];
+    if (explicit) {
+      periodTimes[p] = explicit;
+      lastMin = parseTimeToMinutes(explicit) ?? lastMin;
+    } else {
+      lastMin += preset.duration + 10;
+      periodTimes[p] = formatMinutes(lastMin);
+    }
+    periodDurations[p] = preset.duration;
+  }
+  return { periodTimes, periodDurations };
+}

@@ -1,7 +1,8 @@
 import { LeadMinutesModal } from '@/components/LeadMinutesModal';
+import { PeriodScheduleModal } from '@/components/PeriodScheduleModal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { NOTIFICATION_ENABLED_KEY, NOTIFICATION_LEAD_MINUTES_KEY } from '@/constants/storage-keys';
+import { NOTIFICATION_ENABLED_KEY, NOTIFICATION_LEAD_MINUTES_KEY, PERIOD_DURATIONS_KEY, PERIOD_TIMES_KEY } from '@/constants/storage-keys';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import {
   applyHotUpdate,
@@ -19,9 +20,11 @@ import {
   requestNotificationPermissions,
   scheduleAllNotifications,
 } from '@/lib/notifications';
+import { createDefaultPeriodDurations, createDefaultPeriodTimes } from '@/lib/period-format';
 import { setStoredValue } from '@/lib/storage';
 import { sendTestNotification } from '@/lib/test-notification';
 import { checkForUpdates, getCurrentVersion, UpdateCheckError } from '@/lib/update-check';
+import { getCurrentWeek, writeWidgetData, type WidgetCourseData } from '@/lib/widget-data';
 import { useBackground } from '@/state/background-context';
 import { useAppTheme } from '@/state/theme-context';
 import { useTimetable } from '@/state/timetable';
@@ -45,6 +48,9 @@ export default function SettingsScreen() {
   const [leadMinutes, setLeadMinutes] = useState(DEFAULT_LEAD_MINUTES);
   const exactAlarmSettingsOpened = useRef(false);
   const [leadModalVisible, setLeadModalVisible] = useState(false);
+  const [scheduleModalVisible, setScheduleModalVisible] = useState(false);
+  const [periodTimes, setPeriodTimes] = useState<Record<number, string>>(() => createDefaultPeriodTimes(20));
+  const [periodDurations, setPeriodDurations] = useState<Record<number, number>>(() => createDefaultPeriodDurations(20));
   const [currentVersion] = useState(() => getCurrentVersion());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
@@ -53,12 +59,14 @@ export default function SettingsScreen() {
   const [updateChannel] = useState(() => getUpdateChannel());
   const [runtimeVersion] = useState(() => getRuntimeVersion());
 
-  // 加载通知设置
+  // 加载通知与作息时间设置
   useEffect(() => {
     void (async () => {
       const prefs = await loadPeriodSchedule();
       setNotificationsEnabled(prefs.enabled);
       setLeadMinutes(prefs.leadMinutes);
+      setPeriodTimes({ ...createDefaultPeriodTimes(20), ...prefs.periodTimes });
+      setPeriodDurations({ ...createDefaultPeriodDurations(20), ...prefs.periodDurations });
     })();
   }, []);
 
@@ -124,6 +132,42 @@ export default function SettingsScreen() {
     if (notificationsEnabled) {
       await rescheduleNotifications(minutes);
     }
+  };
+
+  const openScheduleModal = async () => {
+    const prefs = await loadPeriodSchedule();
+    setPeriodTimes({ ...createDefaultPeriodTimes(20), ...prefs.periodTimes });
+    setPeriodDurations({ ...createDefaultPeriodDurations(20), ...prefs.periodDurations });
+    setScheduleModalVisible(true);
+  };
+
+  const handleSavePeriodSchedule = async (
+    nextTimes: Record<number, string>,
+    nextDurations: Record<number, number>,
+  ) => {
+    setScheduleModalVisible(false);
+    setPeriodTimes(nextTimes);
+    setPeriodDurations(nextDurations);
+    await Promise.all([
+      setStoredValue(PERIOD_TIMES_KEY, JSON.stringify(nextTimes)),
+      setStoredValue(PERIOD_DURATIONS_KEY, JSON.stringify(nextDurations)),
+    ]);
+    if (notificationsEnabled) {
+      await rescheduleNotifications(leadMinutes);
+    }
+    const widgetCourses: WidgetCourseData[] = courses.map(c => ({
+      id: c.id,
+      name: c.name,
+      day: c.day,
+      timeSlot: c.timeSlot,
+      startPeriod: c.startPeriod,
+      endPeriod: c.endPeriod,
+      location: c.location,
+      teacher: c.teacher,
+      weekList: c.weekList,
+      isOddEven: c.isOddEven,
+    }));
+    await writeWidgetData(widgetCourses, getCurrentWeek(semesterStartDate), semesterStartDate);
   };
 
   const handleTestNotification = async () => {
@@ -394,6 +438,24 @@ export default function SettingsScreen() {
                 </Pressable>
               </View>
             </View>
+
+            <Pressable
+              onPress={() => void openScheduleModal()}
+              accessibilityRole="button"
+              accessibilityLabel="管理作息时间表"
+              style={styles.scheduleEntryRow}
+            >
+              <View style={styles.scheduleEntryInfo}>
+                <ThemedText>作息时间表</ThemedText>
+                <ThemedText themeColor="textSecondary" style={styles.fileInfo}>
+                  第 1 节 {periodTimes[1] ?? '08:00'} 起 · 共 {maxPeriods} 节
+                </ThemedText>
+              </View>
+              <View style={styles.scheduleEntryRight}>
+                <ThemedText style={styles.linkText}>编辑</ThemedText>
+                <Ionicons name="chevron-forward" size={16} color={theme.textSecondary} />
+              </View>
+            </Pressable>
           </ThemedView>
 
           <ThemedView type="backgroundElement" style={styles.section}>
@@ -509,6 +571,16 @@ export default function SettingsScreen() {
             onClose={() => setLeadModalVisible(false)}
           />
         )}
+        {scheduleModalVisible && (
+          <PeriodScheduleModal
+            visible={scheduleModalVisible}
+            maxPeriods={maxPeriods}
+            initialPeriodTimes={periodTimes}
+            initialPeriodDurations={periodDurations}
+            onSave={(nextTimes, nextDurations) => void handleSavePeriodSchedule(nextTimes, nextDurations)}
+            onClose={() => setScheduleModalVisible(false)}
+          />
+        )}
       </SafeAreaView>
     </ThemedView>
   );
@@ -563,6 +635,17 @@ const styles = StyleSheet.create({
   counterValue: { minWidth: 28, textAlign: 'center', fontWeight: '600' },
   linkBtn: { paddingVertical: 2, paddingHorizontal: Spacing.two },
   linkText: { color: '#4A90D9', fontWeight: '600' },
+  scheduleEntryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: Spacing.two,
+    marginTop: Spacing.one,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(128,128,128,0.25)',
+  },
+  scheduleEntryInfo: { flex: 1, gap: 2 },
+  scheduleEntryRight: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   customButton: { paddingHorizontal: Spacing.three, paddingVertical: Spacing.one + 2, borderRadius: 999, borderWidth: 1, borderColor: '#4A90D9' },
   customButtonText: { color: '#4A90D9', fontWeight: '600' },
   checkUpdateBtn: { paddingHorizontal: Spacing.three, paddingVertical: Spacing.one + 2, borderRadius: 999, borderWidth: 1, borderColor: '#4A90D9' },

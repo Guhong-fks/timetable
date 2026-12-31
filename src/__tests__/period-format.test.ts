@@ -3,6 +3,8 @@
  * 此前零测试）。
  */
 import {
+  buildPresetSchedule,
+  cascadePeriodTimes,
   computeCurrentWeek,
   createDefaultPeriodTimes,
   createDefaultPeriodDurations,
@@ -14,6 +16,7 @@ import {
   getCurrentWeekMondayIso,
   inspectSemesterStartDate,
   parseLocalDate,
+  parseTimeToMinutes,
   startOfLocalDay,
   formatDayDate,
   formatMonth,
@@ -212,5 +215,37 @@ describe('inspectSemesterStartDate / getCurrentWeekMondayIso', () => {
 
   it('getCurrentWeekMondayIso 返回当周周一', () => {
     expect(getCurrentWeekMondayIso(new Date(2026, 8, 10))).toBe('2026-09-07');
+  });
+});
+
+describe('cascadePeriodTimes / buildPresetSchedule', () => {
+  it('parseTimeToMinutes 解析合法时间并拒绝非法值', () => {
+    expect(parseTimeToMinutes('08:30')).toBe(510);
+    expect(parseTimeToMinutes('23:59')).toBe(1439);
+    expect(parseTimeToMinutes('24:00')).toBeNull();
+    expect(parseTimeToMinutes('bad')).toBeNull();
+  });
+
+  it('cascadePeriodTimes 从指定节次按固定时长与课间推算并保留前面节次', () => {
+    const existingTimes = { 1: '08:20', 2: '09:15' };
+    const existingDurations = { 1: 45, 2: 45 };
+    const result = cascadePeriodTimes(3, '10:20', 45, 10, 5, existingTimes, existingDurations);
+    expect(result.periodTimes[1]).toBe('08:20');
+    expect(result.periodTimes[2]).toBe('09:15');
+    expect(result.periodTimes[3]).toBe('10:20');
+    expect(result.periodTimes[4]).toBe('11:15');
+    expect(result.periodTimes[5]).toBe('12:10');
+    expect(result.periodDurations[3]).toBe(45);
+    expect(result.periodDurations[5]).toBe(45);
+  });
+
+  it('buildPresetSchedule 生成完整模板时间表', () => {
+    const ahu = buildPresetSchedule('ahu-ref', 14);
+    expect(ahu).not.toBeNull();
+    expect(ahu!.periodTimes[1]).toBe('08:20');
+    expect(ahu!.periodTimes[5]).toBe('14:00');
+    expect(ahu!.periodTimes[14]).toBeDefined();
+    expect(ahu!.periodDurations[1]).toBe(45);
+    expect(buildPresetSchedule('unknown')).toBeNull();
   });
 });
