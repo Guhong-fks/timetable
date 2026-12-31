@@ -9,15 +9,16 @@ import { useTheme } from '@/hooks/use-theme';
 import { useTimetablePan } from '@/hooks/useTimetablePanGesture';
 import { courseHue, withAlpha } from '@/lib/course-palette';
 import {
+  computeCurrentWeek,
   createDefaultPeriodDurations,
   createDefaultPeriodTimes,
   formatDayDate,
+  formatLocalDateKey,
   formatMonth,
   formatPeriodRange,
   formatPeriodTimeRange,
   formatWeekDisplay,
   parseLocalDate,
-  startOfLocalDay,
 } from '@/lib/period-format';
 import type { ReportWarning } from '@/lib/reporting/types';
 import { getStoredValue, setStoredValue } from '@/lib/storage';
@@ -382,15 +383,13 @@ export default function TimetableScreen() {
       clearPendingDeepLink();
     }, [clearPendingDeepLink, courses, isHydrated, pendingDeepLink, semesterWeeks]);
 
+    const [todayDateKey, setTodayDateKey] = useState(() => formatLocalDateKey());
+    const lastActiveDateRef = useRef(todayDateKey);
+
     // Auto-jump to current week based on today's date
     const jumpToCurrentWeek = useCallback(() => {
-    if (!semesterStartDate) return;
-    const start = parseLocalDate(semesterStartDate);
-    if (!start) return;
-    const today = startOfLocalDay(new Date());
-    const elapsedDays = Math.floor((today.getTime() - start.getTime()) / 86400000);
-    // Before semester starts -> week 1; after semester ends -> last week
-    const currentWeek = Math.min(Math.max(Math.floor(elapsedDays / 7) + 1, 1), semesterWeeks);
+    const currentWeek = computeCurrentWeek(semesterStartDate, semesterWeeks);
+    if (currentWeek === null) return;
     startTransition(() => {
       setSelectedWeek(currentWeek);
       setWeekInput(String(currentWeek));
@@ -406,10 +405,16 @@ export default function TimetableScreen() {
   // switches, so the jump cannot yank the user around while browsing.
   useEffect(() => { jumpToCurrentWeek(); }, [jumpToCurrentWeek, isHydrated, courses]);
 
-  // Jump when app returns to foreground
+  // Jump when app returns to foreground across a local date boundary
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') jumpToCurrentWeek();
+      if (nextState !== 'active') return;
+      const currentDateKey = formatLocalDateKey();
+      if (currentDateKey !== lastActiveDateRef.current) {
+        lastActiveDateRef.current = currentDateKey;
+        setTodayDateKey(currentDateKey);
+        jumpToCurrentWeek();
+      }
     });
     return () => subscription.remove();
   }, [jumpToCurrentWeek]);
@@ -450,9 +455,13 @@ export default function TimetableScreen() {
   // is Monday-first. Recomputed every render (cheap); the AppState
   // foreground listener re-renders on resume, so the highlight follows day
   // changes when the app comes back overnight.
-  const now = new Date();
+  const now = useMemo(() => parseLocalDate(todayDateKey) ?? new Date(), [todayDateKey]);
   const todayDay = WEEK_DAYS[(now.getDay() + 6) % 7];
   const todayDateLabel = `${now.getMonth() + 1}/${now.getDate()}`;
+  const actualCurrentWeek = useMemo(
+    () => computeCurrentWeek(semesterStartDate, semesterWeeks, now),
+    [semesterStartDate, semesterWeeks, now],
+  );
   // "Today" styling must also require that the selected week actually
   // contains today's date — otherwise the same weekday would stay
   // highlighted in every week the user navigates to.
@@ -806,6 +815,16 @@ export default function TimetableScreen() {
             </ThemedText>
           </View>
           <View style={styles.headerRight}>
+            {actualCurrentWeek !== null && displayWeek !== actualCurrentWeek && (
+              <Pressable
+                onPress={() => commitWeek(actualCurrentWeek)}
+                style={[styles.backToWeekBtn, { backgroundColor: theme.backgroundSelected }]}
+                accessibilityRole="button"
+                accessibilityLabel="回到本周"
+              >
+                <ThemedText type="smallBold" style={styles.backToWeekText}>回本周</ThemedText>
+              </Pressable>
+            )}
             <Pressable onPress={() => setSwitcherOpen(true)} style={[styles.switcherButton, { borderColor: theme.textSecondary + '66', backgroundColor: theme.backgroundElement }]} accessibilityRole="button" accessibilityLabel="切换课表">
               <Ionicons name="albums-outline" size={15} color={theme.text} />
               <ThemedText type="smallBold" numberOfLines={1} style={styles.switcherLabel}>{profiles.find(p => p.id === activeProfileId)?.name ?? '我的课表'}</ThemedText>
@@ -1203,8 +1222,10 @@ const styles = StyleSheet.create({
     marginBottom: 0,
   },
   headerLeft: { flex: 1 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '68%' },
-  switcherButton: { flexDirection: 'row', alignItems: 'center', gap: 2, maxWidth: 150, minHeight: 20, paddingHorizontal: 5, borderWidth: 1, borderRadius: 5 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '72%' },
+  backToWeekBtn: { minHeight: 20, paddingHorizontal: 6, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+  backToWeekText: { fontSize: 10, lineHeight: 13 },
+  switcherButton: { flexDirection: 'row', alignItems: 'center', gap: 2, maxWidth: 120, minHeight: 20, paddingHorizontal: 5, borderWidth: 1, borderRadius: 5 },
   switcherLabel: { flexShrink: 1 },
   summaryText: { fontSize: 10, lineHeight: 12, opacity: 0.85 },
 

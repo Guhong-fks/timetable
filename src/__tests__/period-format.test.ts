@@ -3,8 +3,10 @@
  * 此前零测试）。
  */
 import {
+  computeCurrentWeek,
   createDefaultPeriodTimes,
   createDefaultPeriodDurations,
+  formatLocalDateKey,
   formatMinutes,
   formatPeriodRange,
   formatPeriodTimeRange,
@@ -139,5 +141,36 @@ describe('formatDayDate / formatMonth', () => {
   it('无效开始日期 → 空串', () => {
     expect(formatDayDate('bad', 1, WeekDay.MONDAY)).toBe('');
     expect(formatMonth('bad', 1)).toBe('');
+  });
+});
+
+describe('computeCurrentWeek / formatLocalDateKey', () => {
+  const START = '2026-09-07';
+
+  it('无开学日期或格式非法时返回 null', () => {
+    expect(computeCurrentWeek(undefined, 18, new Date(2026, 8, 10))).toBeNull();
+    expect(computeCurrentWeek('', 18, new Date(2026, 8, 10))).toBeNull();
+    expect(computeCurrentWeek('invalid', 18, new Date(2026, 8, 10))).toBeNull();
+  });
+
+  it('开学前返回第 1 周', () => {
+    expect(computeCurrentWeek(START, 18, new Date(2026, 7, 25))).toBe(1);
+    expect(computeCurrentWeek(START, 18, new Date(2026, 8, 6))).toBe(1);
+  });
+
+  it('学期中返回对应周次', () => {
+    expect(computeCurrentWeek(START, 18, new Date(2026, 8, 7))).toBe(1);
+    expect(computeCurrentWeek(START, 18, new Date(2026, 8, 13))).toBe(1);
+    expect(computeCurrentWeek(START, 18, new Date(2026, 8, 14))).toBe(2);
+    expect(computeCurrentWeek(START, 18, new Date(2026, 9, 5))).toBe(5);
+  });
+
+  it('学期结束后钳制为 semesterWeeks', () => {
+    expect(computeCurrentWeek(START, 18, new Date(2027, 2, 1))).toBe(18);
+    expect(computeCurrentWeek(START, 20, new Date(2027, 2, 1))).toBe(20);
+  });
+
+  it('formatLocalDateKey 返回零填充的 YYYY-MM-DD', () => {
+    expect(formatLocalDateKey(new Date(2026, 8, 7, 23, 59))).toBe('2026-09-07');
   });
 });

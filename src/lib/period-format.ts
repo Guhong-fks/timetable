@@ -100,6 +100,31 @@ export function startOfLocalDay(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
+/** Local calendar date key `YYYY-MM-DD` for day-boundary comparison. */
+export function formatLocalDateKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Compute the 1-based current week clamped to [1, semesterWeeks].
+ * Returns `null` when `semesterStartDate` is missing or invalid.
+ */
+export function computeCurrentWeek(
+  semesterStartDate: string | undefined,
+  semesterWeeks: number,
+  now: Date = new Date(),
+): number | null {
+  if (!semesterStartDate) return null;
+  const start = parseLocalDate(semesterStartDate);
+  if (!start) return null;
+  const today = startOfLocalDay(now);
+  const elapsedDays = Math.floor((today.getTime() - start.getTime()) / 86400000);
+  return Math.min(Math.max(Math.floor(elapsedDays / 7) + 1, 1), semesterWeeks);
+}
+
 export function formatDayDate(startDate: string, week: number, day: typeof WEEK_DAYS[number]): string {
   const start = parseLocalDate(startDate);
   if (!start) return '';
