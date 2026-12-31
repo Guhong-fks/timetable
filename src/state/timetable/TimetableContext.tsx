@@ -39,7 +39,7 @@ interface ContextValue {
     semesterStartDate?: string,
     report?: ImportReport,
   ) => void;
-  updateCourse: (id: string, patch: Partial<ScheduledCourse>) => void;
+  updateCourse: (id: string, patch: Partial<ScheduledCourse>, options?: { applyColorToSameName?: boolean }) => void;
   addCourse: (course: Omit<ScheduledCourse, 'id'> & { id?: string }) => void;
   deleteCourses: (ids: string[]) => void;
   clearCourses: () => void;

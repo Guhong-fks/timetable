@@ -12,7 +12,7 @@ interface TimetableStore {
   timetable: TimetableData;
   replaceCourses: (courses: ScheduledCourse[], name?: string, semesterStartDate?: string, report?: ImportReport) => void;
   importToNewProfile: (profileName: string, courses: ScheduledCourse[], name?: string, semesterStartDate?: string, report?: ImportReport) => void;
-  updateCourse: (id: string, patch: Partial<ScheduledCourse>) => void;
+  updateCourse: (id: string, patch: Partial<ScheduledCourse>, options?: { applyColorToSameName?: boolean }) => void;
   addCourse: (course: Omit<ScheduledCourse, 'id'> & { id?: string }) => void;
   deleteCourses: (ids: string[]) => void;
   clearCourses: () => void;
@@ -64,12 +64,23 @@ export function useTimetableStore(): TimetableStore {
     updateActiveProfile({ courses: clean, importedFileName: name, ...(startDate !== undefined ? { semesterStartDate: startDate } : {}), semesterWeeks: nextWeeks, maxPeriods: nextPeriods, lastReport: report });
   }, [updateActiveProfile]);
 
-  const updateCourse = useCallback((id: string, patch: Partial<ScheduledCourse>) => {
+  const updateCourse = useCallback((id: string, patch: Partial<ScheduledCourse>, options?: { applyColorToSameName?: boolean }) => {
     setCourses(current => {
-      const clean = sanitizeCourses(current.map(c => c.id === id ? { ...c, ...patch, id: c.id } : c));
-      setAutoWeeks(computeSemesterWeeks(clean));
-      setAutoPeriods(computeMaxPeriods(clean));
-      updateActiveProfile({ courses: clean, semesterWeeks: computeSemesterWeeks(clean), maxPeriods: computeMaxPeriods(clean) });
+      const target = current.find(c => c.id === id);
+      const originalName = target?.name;
+      const nextList = current.map(c => {
+        if (c.id === id) return { ...c, ...patch, id: c.id };
+        if (options?.applyColorToSameName && originalName && c.name === originalName) {
+          return { ...c, colorOverride: patch.colorOverride };
+        }
+        return c;
+      });
+      const clean = sanitizeCourses(nextList);
+      const nextWeeks = computeSemesterWeeks(clean);
+      const nextPeriods = computeMaxPeriods(clean);
+      setAutoWeeks(nextWeeks);
+      setAutoPeriods(nextPeriods);
+      updateActiveProfile({ courses: clean, semesterWeeks: nextWeeks, maxPeriods: nextPeriods });
       return clean;
     });
   }, [updateActiveProfile]);

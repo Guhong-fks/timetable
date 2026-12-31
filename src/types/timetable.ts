@@ -71,11 +71,11 @@ export function sanitizeCourses(raw: unknown): ScheduledCourse[] {
     const metaStart = meta.start;
     const metaEnd = meta.end;
     const storedDuration = typeof c.duration === 'number' && c.duration >= 1 && c.duration <= 20 ? c.duration : undefined;
-    const storedStart = typeof c.startPeriod === 'number' && c.startPeriod >= 1 && c.startPeriod <= 13 ? c.startPeriod : undefined;
-    const storedEnd = typeof c.endPeriod === 'number' && c.endPeriod >= 1 && c.endPeriod <= 13 ? c.endPeriod : undefined;
+    const storedStart = typeof c.startPeriod === 'number' && c.startPeriod >= 1 && c.startPeriod <= 20 ? c.startPeriod : undefined;
+    const storedEnd = typeof c.endPeriod === 'number' && c.endPeriod >= 1 && c.endPeriod <= 20 ? c.endPeriod : undefined;
     const startPeriod = storedStart ?? metaStart;
     const endPeriod = storedEnd
-    ?? (storedDuration ? Math.min(startPeriod + storedDuration - 1, 13) : metaEnd);
+    ?? (storedDuration ? Math.min(startPeriod + storedDuration - 1, 20) : metaEnd);
     const duration = endPeriod - startPeriod + 1;
 
     // v4 week-shape migration. New JSON has `weekList` (+ optional
@@ -84,7 +84,7 @@ export function sanitizeCourses(raw: unknown): ScheduledCourse[] {
     let isOddEven: 'odd' | 'even' | null | undefined;
     if (Array.isArray(c.weekList)) {
       weekList = (c.weekList as unknown[]).filter(
-        (n): n is number => typeof n === 'number' && n >= 1 && n <= 25,
+        (n): n is number => typeof n === 'number' && n >= 1 && n <= 30,
       );
       isOddEven =
         c.isOddEven === 'odd' || c.isOddEven === 'even' || c.isOddEven === null
@@ -183,7 +183,7 @@ export function computeMaxPeriods(courses: ScheduledCourse[]): number {
       : getTimeSlotMeta(course.timeSlot)?.end ?? 0;
     if (end > max) max = end;
   }
-  return max > 0 ? Math.min(max, DEFAULT_MAX_PERIODS) : DEFAULT_MAX_PERIODS;
+  return max > 0 ? Math.min(max, 20) : DEFAULT_MAX_PERIODS;
 }
 
 /** Generate array of period numbers [1, 2, ..., maxPeriods] */

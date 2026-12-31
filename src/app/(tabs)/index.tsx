@@ -354,8 +354,8 @@ export default function TimetableScreen() {
      * viewing (becomes the default weekList). Non-null renders
      * CourseEditModal in create mode; saving appends via addCourse. */
     const [creatingDraft, setCreatingDraft] = useState<{ day: WeekDay; startPeriod: number; endPeriod: number; week: number } | null>(null);
-    const [periodTimes, setPeriodTimes] = useState<Record<number, string>>(() => createDefaultPeriodTimes());
-    const [periodDurations, setPeriodDurations] = useState<Record<number, number>>(() => createDefaultPeriodDurations());
+    const [periodTimes, setPeriodTimes] = useState<Record<number, string>>(() => createDefaultPeriodTimes(20));
+    const [periodDurations, setPeriodDurations] = useState<Record<number, number>>(() => createDefaultPeriodDurations(20));
     const [periodStorageLoaded, setPeriodStorageLoaded] = useState(false);
     const [selectedPeriod, setSelectedPeriod] = useState<number | null>(null);
     const [periodHourInput, setPeriodHourInput] = useState('');
@@ -428,8 +428,8 @@ export default function TimetableScreen() {
           getStoredValue(PERIOD_TIMES_KEY),
           getStoredValue(PERIOD_DURATIONS_KEY),
         ]);
-        if (saved) setPeriodTimes({ ...createDefaultPeriodTimes(), ...JSON.parse(saved) });
-        if (savedDurations) setPeriodDurations({ ...createDefaultPeriodDurations(), ...JSON.parse(savedDurations) });
+        if (saved) setPeriodTimes({ ...createDefaultPeriodTimes(20), ...JSON.parse(saved) });
+        if (savedDurations) setPeriodDurations({ ...createDefaultPeriodDurations(20), ...JSON.parse(savedDurations) });
       } catch {
         // Keep calculated defaults on parse failure
       } finally {
@@ -951,9 +951,11 @@ export default function TimetableScreen() {
                         <CourseEditModal
                           course={editingCourse}
                           semesterWeeks={semesterWeeks}
+                          maxPeriods={maxPeriods}
+                          existingCourses={courses}
                           sameNameCount={sameNameCount}
-                          onUpdate={(patch) => {
-                            updateCourse(editingCourse.id, patch);
+                          onUpdate={(patch, options) => {
+                            updateCourse(editingCourse.id, patch, options);
                             setEditingCourse(null);
                           }}
                           onDelete={(scope) => {
@@ -979,6 +981,8 @@ export default function TimetableScreen() {
                             duration: creatingDraft.endPeriod - creatingDraft.startPeriod + 1,
                           }}
                           semesterWeeks={semesterWeeks}
+                          maxPeriods={maxPeriods}
+                          existingCourses={courses}
                           onCreate={(course) => {
                             addCourse({ ...course, weekList: course.weekList.length ? course.weekList : [creatingDraft.week] });
                             setCreatingDraft(null);

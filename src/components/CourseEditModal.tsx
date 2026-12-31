@@ -5,7 +5,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { Spacing, Colors } from '@/constants/theme';
 import { COURSE_PALETTE, courseHue } from '@/lib/course-palette';
 import { getStoredValue, setStoredValue } from '@/lib/storage';
-import { periodsArray, WEEK_DAY_LABELS, type ScheduledCourse } from '@/types/timetable';
+import { DEFAULT_MAX_PERIODS, periodsArray, WEEK_DAY_LABELS, WEEK_DAYS, type ScheduledCourse, type WeekDay } from '@/types/timetable';
 
 const RECENT_CUSTOM_COLORS_KEY = 'course-table-app.recent-custom-colors.v1';
 const MAX_RECENT_CUSTOM_COLORS = 5;
@@ -65,16 +65,90 @@ function ColorWheelModal({ visible, color, onChange, onClose }: { visible: boole
   );
 }
 
+export interface CourseConflict {
+  courseId: string;
+  courseName: string;
+  overlapWeeks: number[];
+  startPeriod: number;
+  endPeriod: number;
+}
+
+export function buildQuickWeeks(preset: 'all' | 'odd' | 'even' | 'clear', semesterWeeks: number): number[] {
+  if (preset === 'clear') return [];
+  const all = periodsArray(semesterWeeks);
+  if (preset === 'all') return all;
+  if (preset === 'odd') return all.filter(w => w % 2 === 1);
+  return all.filter(w => w % 2 === 0);
+}
+
+export function formatCompactWeeks(weeks: number[]): string {
+  if (weeks.length === 0) return '';
+  const sorted = [...weeks].sort((a, b) => a - b);
+  const parts: string[] = [];
+  let i = 0;
+  while (i < sorted.length) {
+    const start = sorted[i];
+    let end = start;
+    let j = i + 1;
+    while (j < sorted.length && sorted[j] === end + 1) { end = sorted[j]; j++; }
+    parts.push(start === end ? `${start}` : `${start}-${end}`);
+    i = j;
+  }
+  return parts.join(', ');
+}
+
+export function findCourseConflicts(
+  candidate: { day: WeekDay; startPeriod: number; endPeriod: number; weekList: number[] },
+  existingCourses: ScheduledCourse[],
+  excludeId?: string,
+): CourseConflict[] {
+  if (
+    !Number.isInteger(candidate.startPeriod) ||
+    !Number.isInteger(candidate.endPeriod) ||
+    candidate.startPeriod < 1 ||
+    candidate.endPeriod < candidate.startPeriod ||
+    candidate.weekList.length === 0
+  ) {
+    return [];
+  }
+  const weekSet = new Set(candidate.weekList);
+  const conflicts: CourseConflict[] = [];
+  for (const existing of existingCourses) {
+    if (excludeId && existing.id === excludeId) continue;
+    if (existing.day !== candidate.day) continue;
+    const periodsOverlap =
+      candidate.startPeriod <= existing.endPeriod &&
+      candidate.endPeriod >= existing.startPeriod;
+    if (!periodsOverlap) continue;
+    const overlapWeeks = existing.weekList
+      .filter(w => weekSet.has(w))
+      .sort((a, b) => a - b);
+    if (overlapWeeks.length === 0) continue;
+    conflicts.push({
+      courseId: existing.id,
+      courseName: existing.name,
+      overlapWeeks,
+      startPeriod: existing.startPeriod,
+      endPeriod: existing.endPeriod,
+    });
+  }
+  return conflicts;
+}
+
 export interface CourseEditModalProps {
   course: ScheduledCourse;
   semesterWeeks: number;
+  /** Maximum period count configured in settings (defaults to 13). */
+  maxPeriods?: number;
+  /** Other courses in the active timetable, used for non-blocking conflict warnings. */
+  existingCourses?: ScheduledCourse[];
   /** 'edit' (default) patches an existing course; 'create' appends a new
    * one (add-from-empty-slot) and hides the delete action. */
   mode?: 'edit' | 'create';
   /** Called with the validated patch on 保存 (edit mode). The screen
    * applies it via updateCourse and closes the modal. Unused in create
    * mode (onCreate takes over). */
-  onUpdate?: (patch: Partial<ScheduledCourse>) => void;
+  onUpdate?: (patch: Partial<ScheduledCourse>, options?: { applyColorToSameName?: boolean }) => void;
   /** Called with the validated full course on 保存 (create mode). The
    * screen applies it via addCourse and closes the modal. */
   onCreate?: (course: Omit<ScheduledCourse, 'id'>) => void;
@@ -88,11 +162,21 @@ export interface CourseEditModalProps {
 }
 
 /**
- * Course-edit modal: name, card color, weeks (toggle grid), period range,
- * teacher, location, note. Local form state seeded from the course; 保存
- * validates (name non-empty, start ≤ end) and hands a patch upward.
+ * Course-edit modal: name, day, card color, weeks (toggle grid + quick presets),
+ * period range, teacher, location, note, and non-blocking conflict warnings.
  */
-export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate, onCreate, onDelete, sameNameCount, onClose }: CourseEditModalProps) {
+export function CourseEditModal({
+  course,
+  semesterWeeks,
+  maxPeriods = DEFAULT_MAX_PERIODS,
+  existingCourses = [],
+  mode = 'edit',
+  onUpdate,
+  onCreate,
+  onDelete,
+  sameNameCount,
+  onClose,
+}: CourseEditModalProps) {
   const theme = useTheme();
   // Dark mode hides the color picker: the grid renders ONE unified card
   // hue there (per-course hues turn to mud on the dark base), so picking
@@ -102,9 +186,11 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
   // null = edit form; a scope value = delete-confirm sheet over the form.
   const [confirmScope, setConfirmScope] = useState<'this' | 'weekly' | 'semester' | null>(null);
   const [name, setName] = useState(course.name);
+  const [day, setDay] = useState<WeekDay>(course.day);
   const [color, setColor] = useState<string>(course.colorOverride ?? courseHue(course.name));
   const [colorIsCustom, setColorIsCustom] = useState<boolean>(course.colorOverride != null);
   const [colorMode, setColorMode] = useState<'preset' | 'custom'>(course.colorOverride != null ? 'custom' : 'preset');
+  const [applyColorToSameName, setApplyColorToSameName] = useState(false);
   const [colorWheelOpen, setColorWheelOpen] = useState(false);
   const [recentColors, setRecentColors] = useState<string[]>([]);
   useEffect(() => {
@@ -129,22 +215,22 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
   const [error, setError] = useState('');
   // Weeks: local toggle set seeded from the course's weekList.
   const [weeks, setWeeks] = useState<Set<number>>(() => new Set(course.weekList));
-  const weeksLabel = useMemo(() => {
-    if (weeks.size === 0) return '未选择周次';
-    const sorted = [...weeks].sort((a, b) => a - b);
-    // Compact runs: 1,2,3,5 → 1-3, 5
-    const parts: string[] = [];
-    let i = 0;
-    while (i < sorted.length) {
-      const start = sorted[i];
-      let end = start;
-      let j = i + 1;
-      while (j < sorted.length && sorted[j] === end + 1) { end = sorted[j]; j++; }
-      parts.push(start === end ? `${start}` : `${start}-${end}`);
-      i = j;
-    }
-    return parts.join(', ');
-  }, [weeks]);
+  const sortedWeeks = useMemo(() => [...weeks].sort((a, b) => a - b), [weeks]);
+  const weeksLabel = useMemo(() => (sortedWeeks.length === 0 ? '未选择周次' : formatCompactWeeks(sortedWeeks)), [sortedWeeks]);
+
+  const effectiveColorOverride = isDark ? course.colorOverride : (colorIsCustom ? color : undefined);
+  const colorChanged = !isDark && effectiveColorOverride !== course.colorOverride;
+  const showBatchColorOption = mode === 'edit' && !isDark && (sameNameCount ?? 1) > 1 && colorChanged;
+
+  const conflicts = useMemo(() => {
+    const start = Number.parseInt(startPeriod, 10);
+    const end = Number.parseInt(endPeriod, 10);
+    return findCourseConflicts(
+      { day, startPeriod: start, endPeriod: end, weekList: sortedWeeks },
+      existingCourses,
+      mode === 'edit' ? course.id : undefined,
+    );
+  }, [day, startPeriod, endPeriod, sortedWeeks, existingCourses, mode, course.id]);
 
   const toggleWeek = (week: number) => {
     setWeeks(current => {
@@ -154,18 +240,21 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
     });
   };
 
+  const applyQuickWeeks = (preset: 'all' | 'odd' | 'even' | 'clear') => {
+    setWeeks(new Set(buildQuickWeeks(preset, semesterWeeks)));
+  };
+
   const save = () => {
     const trimmedName = name.trim();
     if (!trimmedName) { setError('课程名称不能为空'); return; }
     const start = Number.parseInt(startPeriod, 10);
     const end = Number.parseInt(endPeriod, 10);
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < 1 || start > 13 || end > 13) {
-      setError('节次需为 1-13 的整数');
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < 1 || start > maxPeriods || end > maxPeriods) {
+      setError(`节次需为 1-${maxPeriods} 的整数`);
       return;
     }
     if (start > end) { setError('开始节次不能晚于结束节次'); return; }
     if (weeks.size === 0) { setError('请至少选择一个上课周次'); return; }
-    const day = course.day; // day comes from the tapped slot; not editable here
     const isOddEven: ScheduledCourse['isOddEven'] = null;
     const fields = {
       name: trimmedName,
@@ -177,15 +266,15 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
       teacher: { ...course.teacher, name: teacher.trim() },
       location: { address: location.trim() },
       note: note.trim(),
-      colorOverride: isDark ? course.colorOverride : (colorIsCustom ? color : undefined),
-      weekList: [...weeks].sort((a, b) => a - b),
+      colorOverride: effectiveColorOverride,
+      weekList: sortedWeeks,
       isOddEven,
     } as Partial<ScheduledCourse>;
     if (mode === 'create') {
       onCreate?.(fields as Omit<ScheduledCourse, 'id'>);
       return;
     }
-    onUpdate?.(fields);
+    onUpdate?.(fields, { applyColorToSameName: showBatchColorOption && applyColorToSameName });
   };
 
   return (
@@ -204,7 +293,7 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
               </Pressable>
             </View>
 
-            <ScrollView contentContainerStyle={styles.scrollContent}>
+            <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
             {/* Name */}
             <ThemedText type="smallBold" style={styles.fieldLabel}>课程名称</ThemedText>
             <TextInput
@@ -213,6 +302,34 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
               style={[styles.input, { color: theme.text, borderColor: theme.textSecondary + '66', backgroundColor: theme.background }]}
               accessibilityLabel="课程名称"
             />
+
+            {/* Weekday selector */}
+            <ThemedText type="smallBold" style={styles.fieldLabel}>星期</ThemedText>
+            <View style={styles.dayRow}>
+              {WEEK_DAYS.map(item => {
+                const selected = day === item;
+                return (
+                  <Pressable
+                    key={item}
+                    onPress={() => setDay(item)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={WEEK_DAY_LABELS[item]}
+                    style={[
+                      styles.dayPill,
+                      {
+                        backgroundColor: selected ? theme.backgroundSelected : theme.background,
+                        borderColor: selected ? theme.backgroundSelected : theme.textSecondary + '55',
+                      },
+                    ]}
+                  >
+                    <ThemedText type="small" style={selected ? styles.weekCellOn : undefined}>
+                      {WEEK_DAY_LABELS[item]}
+                    </ThemedText>
+                  </Pressable>
+                );
+              })}
+            </View>
 
             {/* Color — light mode only. Dark renders one unified card hue,
                 so a picker there would be a no-op (and confusing). */}
@@ -261,6 +378,26 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
                     </View>
                   )}
                 </View>
+                {showBatchColorOption && (
+                  <Pressable
+                    onPress={() => setApplyColorToSameName(v => !v)}
+                    style={styles.batchColorRow}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: applyColorToSameName }}
+                    accessibilityLabel={`同时应用到全部 ${sameNameCount} 节同名课程`}
+                  >
+                    <View
+                      style={[
+                        confirmStyles.checkbox,
+                        { borderColor: theme.textSecondary },
+                        applyColorToSameName && { backgroundColor: theme.backgroundSelected, borderColor: theme.backgroundSelected },
+                      ]}
+                    >
+                      {applyColorToSameName ? <ThemedText type="smallBold" style={confirmStyles.checkmark}>✓</ThemedText> : null}
+                    </View>
+                    <ThemedText type="small">同时应用到全部 {sameNameCount} 节同名课程</ThemedText>
+                  </Pressable>
+                )}
               </>
             )}
 
@@ -268,6 +405,24 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
             <ThemedText type="smallBold" style={styles.fieldLabel}>
               上课周次（{weeksLabel}）
             </ThemedText>
+            <View style={styles.quickWeekRow}>
+              {([
+                { key: 'all', label: '全选' },
+                { key: 'odd', label: '单周' },
+                { key: 'even', label: '双周' },
+                { key: 'clear', label: '清空' },
+              ] as const).map(btn => (
+                <Pressable
+                  key={btn.key}
+                  onPress={() => applyQuickWeeks(btn.key)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`快捷选周-${btn.label}`}
+                  style={[styles.quickWeekBtn, { borderColor: theme.textSecondary + '55', backgroundColor: theme.background }]}
+                >
+                  <ThemedText type="small">{btn.label}</ThemedText>
+                </Pressable>
+              ))}
+            </View>
             <View style={styles.weekGrid}>
               {periodsArray(semesterWeeks).map(week => (
                 <Pressable
@@ -337,6 +492,24 @@ export function CourseEditModal({ course, semesterWeeks, mode = 'edit', onUpdate
               placeholder="选填"
               placeholderTextColor={theme.textSecondary}
             />
+
+            {conflicts.length > 0 && (
+              <View style={styles.conflictBox}>
+                <ThemedText type="smallBold" style={styles.conflictTitle}>
+                  ⚠ 检测到 {conflicts.length} 处时间冲突（仍可保存）
+                </ThemedText>
+                {conflicts.slice(0, 3).map(c => (
+                  <ThemedText key={c.courseId} type="small" style={styles.conflictItem}>
+                    · {c.courseName}（第{c.startPeriod}{c.endPeriod !== c.startPeriod ? `-${c.endPeriod}` : ''}节，第{formatCompactWeeks(c.overlapWeeks)}周）
+                  </ThemedText>
+                ))}
+                {conflicts.length > 3 && (
+                  <ThemedText type="small" style={styles.conflictItem}>
+                    …等 {conflicts.length} 门课程重叠
+                  </ThemedText>
+                )}
+              </View>
+            )}
 
             {error ? <ThemedText style={styles.errorText}>{error}</ThemedText> : null}
             </ScrollView>
@@ -610,6 +783,41 @@ const styles = StyleSheet.create({
   defaultDot: { borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
   defaultDotText: { fontSize: 9 },
   weekGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  dayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  dayPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickWeekRow: { flexDirection: 'row', gap: 6, marginBottom: 6 },
+  quickWeekBtn: {
+    flex: 1,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  batchColorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    marginTop: Spacing.two,
+  },
+  conflictBox: {
+    marginTop: Spacing.two,
+    padding: Spacing.two,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#D6913A',
+    backgroundColor: 'rgba(214, 145, 58, 0.14)',
+    gap: 2,
+  },
+  conflictTitle: { color: '#D6913A', fontSize: 12 },
+  conflictItem: { color: '#D6913A', fontSize: 11, lineHeight: 15 },
   weekCell: {
     width: 34, height: 28,
     borderRadius: 5,
