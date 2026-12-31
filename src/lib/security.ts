@@ -110,3 +110,68 @@ export function validateBufferSize(buffer: ArrayBuffer | Uint8Array): { valid: b
   }
   return { valid: true };
 }
+
+const ALLOWED_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+const ALLOWED_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
+const MAX_IMAGE_SIZE = 15 * 1024 * 1024; // 15 MB
+
+/**
+ * Validate a picked timetable image before opening the crop modal or invoking
+ * the offline OCR module.
+ */
+export function validateImageFile(file: {
+  name?: string;
+  size?: number;
+  type?: string;
+  uri?: string;
+}): { valid: boolean; error?: string } {
+  if (file.name !== undefined) {
+    if (file.name.length === 0 || file.name.length > 255) {
+      return { valid: false, error: '图片文件名无效' };
+    }
+    if (/[\x00-\x1F\x7F]/.test(file.name)) {
+      return { valid: false, error: '图片文件名包含非法控制字符' };
+    }
+    const lastDot = file.name.lastIndexOf('.');
+    if (lastDot >= 0) {
+      const ext = file.name.substring(lastDot).toLowerCase();
+      if (!ALLOWED_IMAGE_EXTENSIONS.includes(ext)) {
+        return { valid: false, error: `不支持的图片格式: ${ext}，仅支持 PNG / JPG / WebP` };
+      }
+    }
+  }
+
+  if (file.type && !ALLOWED_IMAGE_MIME_TYPES.includes(file.type.toLowerCase())) {
+    return { valid: false, error: `不支持的图片 MIME 类型: ${file.type}` };
+  }
+
+  if (file.size !== undefined) {
+    if (file.size <= 0) {
+      return { valid: false, error: '图片文件为空' };
+    }
+    if (file.size > MAX_IMAGE_SIZE) {
+      return {
+        valid: false,
+        error: `图片过大: ${(file.size / 1024 / 1024).toFixed(1)} MB，最大允许 ${MAX_IMAGE_SIZE / 1024 / 1024} MB`,
+      };
+    }
+  }
+
+  if (file.uri !== undefined && file.uri.length > 0) {
+    let scheme = '';
+    try {
+      scheme = new URL(file.uri).protocol.replace(':', '').toLowerCase();
+    } catch {
+      scheme = file.uri.split(':')[0].toLowerCase();
+    }
+    const ALLOWED_URI_SCHEMES = new Set(['file', 'content', 'ph', 'assets-library', 'blob', 'data']);
+    if (!ALLOWED_URI_SCHEMES.has(scheme)) {
+      return { valid: false, error: `不支持的图片 URI 协议: ${scheme}` };
+    }
+    if (scheme === 'data' && !/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(file.uri)) {
+      return { valid: false, error: 'data: URI 必须是 PNG / JPG / WebP 图片' };
+    }
+  }
+
+  return { valid: true };
+}

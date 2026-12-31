@@ -18,7 +18,10 @@
 // =============================================================================
 
 import { WeekDay } from '@/types/timetable';
-import { MIN_PERIOD, MAX_PERIOD, type CourseWarning } from '@/lib/importers/parsers';
+import { MIN_PERIOD, type CourseWarning } from '@/lib/importers/parsers';
+
+/** Maximum period index accepted by grid recognition (aligned with settings maxPeriods 1..20). */
+export const MAX_GRID_PERIOD = 20;
 
 /** A single anchor cell of a table grid (one entry per physical cell). */
 export interface GridCell {
@@ -52,12 +55,12 @@ export function isDayHeaderText(text: string): boolean {
   return DAY_NAMES.has(t);
 }
 
-/** '3'..'13' style lone period digits (a period-column cell). */
+/** '1'..'20' style lone period digits (a period-column cell). */
 export function isPeriodDigitText(text: string): boolean {
   const t = text.trim();
   if (!/^\d{1,2}$/.test(t)) return false;
   const n = Number(t);
-  return n >= MIN_PERIOD && n <= MAX_PERIOD;
+  return n >= MIN_PERIOD && n <= MAX_GRID_PERIOD;
 }
 
 /** Match a day keyword anywhere in the text; returns its WeekDay. */

@@ -18,6 +18,7 @@ import {
   buildDenseGrid,
   mergeTableSegments,
   detectLayout,
+  MAX_GRID_PERIOD,
   type GridCell,
 } from '@/lib/engine/tableGrid';
 import { readCourseCells, type CourseFields } from '@/lib/engine/cellReader';
@@ -111,15 +112,10 @@ export function irToGridCells(table: IrTableBlock): GridCell[] {
 /** Default semester length when a course carries no week info at all. */
 const DEFAULT_TOTAL_WEEKS = 18;
 
-/**
- * Recognize courses from one or more IR tables. Layout warnings go straight
- * into `report`; field-level warnings are attached per course below.
- */
-export function recognizeCourses(tables: IrTableBlock[], report: ParseReport): ScheduledCourse[] {
-  const merged = mergeTableSegments(tables.map(irToGridCells));
+function recognizeGridSegments(segments: GridCell[][], report: ParseReport): ScheduledCourse[] {
   const courses: ScheduledCourse[] = [];
 
-  for (const segment of merged) {
+  for (const segment of segments) {
     const grid = buildDenseGrid(segment);
     if (!grid.length) continue;
     const { layout, warnings } = detectLayout(grid);
@@ -159,6 +155,23 @@ export function recognizeCourses(tables: IrTableBlock[], report: ParseReport): S
   return courses;
 }
 
+/**
+ * Recognize courses directly from exact logical-coordinate `GridCell[]`
+ * (used by OCR grid builder to bypass `irToGridCells` array-index drift).
+ */
+export function recognizeGridCells(cells: GridCell[], report: ParseReport): ScheduledCourse[] {
+  return recognizeGridSegments(cells.length ? [cells] : [], report);
+}
+
+/**
+ * Recognize courses from one or more IR tables. Layout warnings go straight
+ * into `report`; field-level warnings are attached per course below.
+ */
+export function recognizeCourses(tables: IrTableBlock[], report: ParseReport): ScheduledCourse[] {
+  const merged = mergeTableSegments(tables.map(irToGridCells));
+  return recognizeGridSegments(merged, report);
+}
+
 // -----------------------------------------------------------------------------
 // CourseFields → ScheduledCourse
 // -----------------------------------------------------------------------------
@@ -192,9 +205,7 @@ function resolveWeeks(fields: CourseFields): number[] {
 }
 
 export function toScheduledCourse(fields: CourseFields, day: WeekDay): ScheduledCourse | null {
-  // Final clamp: the renderer builds a CLASS_PERIODS grid and keys period
-  // times by 1..13 — out-of-range periods would crash the UI downstream.
-  if (fields.startPeriod < 1 || fields.endPeriod > 13 || fields.endPeriod < fields.startPeriod) {
+  if (fields.startPeriod < 1 || fields.endPeriod > MAX_GRID_PERIOD || fields.endPeriod < fields.startPeriod) {
     return null;
   }
   const timeSlot = slot(fields.startPeriod, fields.endPeriod) ?? fallbackSlot(fields.startPeriod);

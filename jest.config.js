@@ -8,5 +8,6 @@ module.exports = {
     // — only the pure functions that consume the resulting IR.
     '^react-native-anydoc$': '<rootDir>/src/__mocks__/react-native-anydoc.ts',
     '^react-native-nitro-modules$': '<rootDir>/src/__mocks__/react-native-nitro-modules.ts',
+    '^expo-paddle-ocr$': '<rootDir>/src/__mocks__/expo-paddle-ocr.ts',
   },
 };

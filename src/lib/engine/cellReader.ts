@@ -17,10 +17,11 @@
 import {
   isDayHeaderText,
   isPeriodDigitText,
+  MAX_GRID_PERIOD,
   type GridCell,
   type TableLayout,
 } from '@/lib/engine/tableGrid';
-import { MIN_PERIOD, MAX_PERIOD, type CourseWarning } from '@/lib/importers/parsers';
+import { MIN_PERIOD, type CourseWarning } from '@/lib/importers/parsers';
 
 // -----------------------------------------------------------------------------
 // Regexes (Word 导出方言)
@@ -210,11 +211,11 @@ export function readCourseCells(
   // A block whose periods exceed it is a misread fragment (e.g. a detail
   // cell that took the raw-row fallback on a page-2 table) — drop it with
   // an error warning instead of emitting an unplaceable course.
-  if (startPeriod > MAX_PERIOD || endPeriod > MAX_PERIOD) {
+  if (startPeriod > MAX_GRID_PERIOD || endPeriod > MAX_GRID_PERIOD) {
     warnings.push({
       category: 'period',
       severity: 'error',
-      message: `节次 ${startPeriod}-${endPeriod} 超出支持范围 (${MIN_PERIOD}-${MAX_PERIOD})，已跳过该课程块`,
+      message: `节次 ${startPeriod}-${endPeriod} 超出支持范围 (${MIN_PERIOD}-${MAX_GRID_PERIOD})，已跳过该课程块`,
       raw: full.slice(0, 200),
     });
     return [];

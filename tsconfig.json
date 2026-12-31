@@ -8,6 +8,9 @@
       ],
       "@/assets/*": [
         "./assets/*"
+      ],
+      "expo-paddle-ocr": [
+        "./modules/expo-paddle-ocr/index.ts"
       ]
     },
     "types": ["jest"]
