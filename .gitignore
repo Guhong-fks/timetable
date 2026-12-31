@@ -41,3 +41,6 @@ example
 # generated native folders
 /ios
 /android
+
+# downloaded OCR ONNX weights (auto-fetched via scripts/fetch-ocr-models.js in eas-build-pre-install)
+modules/expo-paddle-ocr/android/src/main/assets/paddleocr/*.onnx

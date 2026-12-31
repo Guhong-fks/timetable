@@ -54,7 +54,9 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "update:production": "eas update --channel production --auto",
-    "update:preview": "eas update --channel preview --auto"
+    "update:preview": "eas update --channel preview --auto",
+    "fetch:ocr-models": "node scripts/fetch-ocr-models.js",
+    "eas-build-pre-install": "node scripts/fetch-ocr-models.js"
   },
   "private": true
 }
