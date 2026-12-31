@@ -1,6 +1,6 @@
 import { createContext, PropsWithChildren, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ScheduledCourse, TimetableData } from '@/types/timetable';
-import type { ImportReport } from './types';
+import type { ImportReport, TimetableSnapshot } from './types';
 import type { TimetableProfile } from './profiles';
 import { useTimetableStore } from './useTimetableStore';
 import { useDebouncedPersist } from './useDebouncedPersist';
@@ -53,6 +53,7 @@ interface ContextValue {
   addProfile: (name: string) => void;
   renameProfile: (id: string, name: string) => void;
   deleteProfile: (id: string) => void;
+  restoreSnapshot: (snapshot: TimetableSnapshot) => void;
 }
 
 const TimetableContext = createContext<ContextValue | null>(null);
@@ -200,6 +201,7 @@ export function TimetableProvider({ children }: PropsWithChildren) {
       addProfile: store.addProfile,
       renameProfile: store.renameProfile,
       deleteProfile: store.deleteProfile,
+      restoreSnapshot: store.restoreSnapshot,
     }),
     [
       store.snapshot.courses,
@@ -226,6 +228,7 @@ export function TimetableProvider({ children }: PropsWithChildren) {
       store.addProfile,
       store.renameProfile,
       store.deleteProfile,
+      store.restoreSnapshot,
     ],
   );
 

@@ -127,6 +127,7 @@ export function useTimetableStore(): TimetableStore {
     setProfiles(restored); setActiveProfileId(active);
     setCourses(profile.courses); setImportedFileName(profile.importedFileName); setSemesterStartDate(profile.semesterStartDate);
     setAutoWeeks(profile.semesterWeeks); setAutoPeriods(profile.maxPeriods); setLastReport(profile.lastReport);
+    setWeeksOverride(null); setPeriodOverride(null);
   }, []);
 
   const switchProfile = useCallback((id: string) => {

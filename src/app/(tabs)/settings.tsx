@@ -20,7 +20,17 @@ import {
   requestNotificationPermissions,
   scheduleAllNotifications,
 } from '@/lib/notifications';
-import { createDefaultPeriodDurations, createDefaultPeriodTimes } from '@/lib/period-format';
+import {
+  MAX_BACKUP_BYTES,
+  parseAndValidateBackup,
+  serializeBackup,
+  type TimetableBackupV1,
+} from '@/lib/backup';
+import {
+  createDefaultPeriodDurations,
+  createDefaultPeriodTimes,
+  formatLocalDateKey,
+} from '@/lib/period-format';
 import { getStoredValue, setStoredValue } from '@/lib/storage';
 import { sendTestNotification } from '@/lib/test-notification';
 import { checkForUpdates, getCurrentVersion, UpdateCheckError } from '@/lib/update-check';
@@ -30,15 +40,19 @@ import { useAppTheme } from '@/state/theme-context';
 import { useTimetable } from '@/state/timetable';
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AlertButton } from 'react-native';
-import { Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { Alert, AppState, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Switch, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function SettingsScreen() {
   const { theme, mode, setMode } = useAppTheme();
-  const { clearCourses, courses, importedFileName, semesterStartDate, semesterWeeks, maxPeriods, setSemesterWeeks, setMaxPeriods, profiles, activeProfileId } = useTimetable();
+  const { clearCourses, courses, importedFileName, semesterStartDate, semesterWeeks, maxPeriods, setSemesterWeeks, setMaxPeriods, profiles, activeProfileId, restoreSnapshot } = useTimetable();
   const activeProfileName = profiles.find(p => p.id === activeProfileId)?.name ?? '我的课表';
+  const webBackupInputRef = useRef<HTMLInputElement | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
   const {
     bgImageUri, bgOpacity, cardOpacity, splashImageUri,
     pickBgImage, resetBgImage, setBgOpacity, setCardOpacity,
@@ -209,6 +223,183 @@ export default function SettingsScreen() {
       { text: '取消', style: 'cancel' },
       { text: '确认清空', style: 'destructive', onPress: clearCourses },
     ]);
+  };
+
+  const applyBackupData = async (data: TimetableBackupV1) => {
+    const nextTimes = { ...createDefaultPeriodTimes(20), ...data.periodTimes };
+    const nextDurations = { ...createDefaultPeriodDurations(20), ...data.periodDurations };
+    const nextNotifEnabled = data.notifications.enabled;
+    const nextLead = data.notifications.leadMinutes;
+
+    await Promise.all([
+      setStoredValue(PERIOD_TIMES_KEY, JSON.stringify(nextTimes)),
+      setStoredValue(PERIOD_DURATIONS_KEY, JSON.stringify(nextDurations)),
+      setStoredValue(NOTIFICATION_ENABLED_KEY, JSON.stringify(nextNotifEnabled)),
+      setStoredValue(NOTIFICATION_LEAD_MINUTES_KEY, JSON.stringify(nextLead)),
+    ]);
+
+    setPeriodTimes(nextTimes);
+    setPeriodDurations(nextDurations);
+    setNotificationsEnabled(nextNotifEnabled);
+    setLeadMinutes(nextLead);
+
+    const activeProfile =
+      data.profiles.find(p => p.id === data.activeProfileId) ?? data.profiles[0];
+
+    restoreSnapshot({
+      courses: activeProfile.courses,
+      importedFileName: activeProfile.importedFileName,
+      semesterStartDate: activeProfile.semesterStartDate,
+      semesterWeeks: activeProfile.semesterWeeks,
+      maxPeriods: activeProfile.maxPeriods,
+      profiles: data.profiles,
+      activeProfileId: activeProfile.id,
+    });
+
+    if (nextNotifEnabled && activeProfile.courses.length > 0 && activeProfile.semesterStartDate) {
+      const epoch = beginScheduleEpoch();
+      const granted = await requestNotificationPermissions();
+      if (granted && isCurrentScheduleEpoch(epoch)) {
+        await scheduleAllNotifications(
+          activeProfile.courses,
+          activeProfile.semesterStartDate,
+          nextTimes,
+          nextDurations,
+          nextLead,
+        );
+      }
+    } else if (!nextNotifEnabled) {
+      await cancelAllNotifications();
+    }
+
+    const widgetCourses: WidgetCourseData[] = activeProfile.courses.map(c => ({
+      id: c.id,
+      name: c.name,
+      day: c.day,
+      timeSlot: c.timeSlot,
+      startPeriod: c.startPeriod,
+      endPeriod: c.endPeriod,
+      location: c.location,
+      teacher: c.teacher,
+      weekList: c.weekList,
+      isOddEven: c.isOddEven,
+    }));
+    await writeWidgetData(
+      widgetCourses,
+      getCurrentWeek(activeProfile.semesterStartDate),
+      activeProfile.semesterStartDate,
+    );
+
+    const totalCourses = data.profiles.reduce((sum, p) => sum + p.courses.length, 0);
+    const doneMsg = `已恢复 ${data.profiles.length} 份课表（共 ${totalCourses} 门课程）与作息设置。`;
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined') window.alert(doneMsg);
+    } else {
+      Alert.alert('恢复完成', doneMsg);
+    }
+  };
+
+  const confirmAndRestoreRaw = (rawText: string, reportedSize?: number) => {
+    const parsed = parseAndValidateBackup(rawText, reportedSize);
+    if (!parsed.ok) {
+      if (Platform.OS === 'web') {
+        if (typeof window !== 'undefined') window.alert(`恢复失败：${parsed.error}`);
+      } else {
+        Alert.alert('恢复失败', parsed.error);
+      }
+      return;
+    }
+
+    const { data } = parsed;
+    const totalCourses = data.profiles.reduce((sum, p) => sum + p.courses.length, 0);
+    const message = `将恢复 ${data.profiles.length} 份课表（共 ${totalCourses} 门课程）以及作息与提醒设置，并覆盖当前设备中的课表数据。确定继续吗？`;
+
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(message)) {
+        void applyBackupData(data);
+      }
+      return;
+    }
+
+    Alert.alert('确认恢复备份', message, [
+      { text: '取消', style: 'cancel' },
+      { text: '确认恢复', style: 'destructive', onPress: () => void applyBackupData(data) },
+    ]);
+  };
+
+  const handleExportBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    try {
+      const prefs = await loadPeriodSchedule();
+      const json = serializeBackup({
+        profiles,
+        activeProfileId,
+        periodTimes: { ...createDefaultPeriodTimes(20), ...prefs.periodTimes },
+        periodDurations: { ...createDefaultPeriodDurations(20), ...prefs.periodDurations },
+        notifications: {
+          enabled: prefs.enabled,
+          leadMinutes: prefs.leadMinutes,
+        },
+      });
+      const fileName = `timetable-backup-${formatLocalDateKey()}.json`;
+
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof document !== 'undefined') {
+        const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = fileName;
+        anchor.click();
+        URL.revokeObjectURL(url);
+        return;
+      }
+
+      const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+      let fileUri: string | undefined;
+      if (dir) {
+        fileUri = `${dir}${fileName}`;
+        await FileSystem.writeAsStringAsync(fileUri, json);
+      }
+
+      await Share.share({
+        title: fileName,
+        message: json,
+        ...(Platform.OS === 'ios' && fileUri ? { url: fileUri } : {}),
+      });
+    } catch (error) {
+      Alert.alert('导出失败', error instanceof Error ? error.message : '无法导出备份文件');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreBackup = async () => {
+    if (backupBusy) return;
+    if (Platform.OS === 'web') {
+      webBackupInputRef.current?.click();
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/plain', 'application/octet-stream'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      if (asset.size !== undefined && asset.size > MAX_BACKUP_BYTES) {
+        Alert.alert('恢复失败', `备份文件过大，最大支持 ${MAX_BACKUP_BYTES / 1024 / 1024} MB`);
+        return;
+      }
+      const raw = await FileSystem.readAsStringAsync(asset.uri);
+      confirmAndRestoreRaw(raw, asset.size);
+    } catch (error) {
+      Alert.alert('恢复失败', error instanceof Error ? error.message : '无法读取备份文件');
+    } finally {
+      setBackupBusy(false);
+    }
   };
 
   /** 下载热更新并重启应用（下载期间按钮显示"更新中…"，重启后新版本即刻生效）。 */
@@ -557,8 +748,47 @@ export default function SettingsScreen() {
               </ThemedText>
             )}
             <ThemedText themeColor="textSecondary" style={styles.fileInfo}>
-              共 {courses.length} 门课程
+              共 {profiles.length} 份课表 · 当前课表 {courses.length} 门课程
             </ThemedText>
+            <ThemedText themeColor="textSecondary" style={styles.fileInfo}>
+              本地备份仅包含课表与作息/提醒设置，不包含任何教务账号密码。
+            </ThemedText>
+            <View style={styles.backupActionRow}>
+              <Pressable
+                onPress={() => void handleExportBackup()}
+                disabled={backupBusy}
+                accessibilityRole="button"
+                accessibilityLabel="导出本地备份"
+                style={[styles.backupBtn, { borderColor: '#4A90D9', backgroundColor: theme.background }, backupBusy && styles.checkUpdateBtnDisabled]}
+              >
+                <Ionicons name="share-outline" size={16} color="#4A90D9" />
+                <ThemedText style={styles.testText}>导出备份</ThemedText>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleRestoreBackup()}
+                disabled={backupBusy}
+                accessibilityRole="button"
+                accessibilityLabel="从备份恢复"
+                style={[styles.backupBtn, { borderColor: '#4A90D9', backgroundColor: theme.background }, backupBusy && styles.checkUpdateBtnDisabled]}
+              >
+                <Ionicons name="download-outline" size={16} color="#4A90D9" />
+                <ThemedText style={styles.testText}>恢复备份</ThemedText>
+              </Pressable>
+            </View>
+            {Platform.OS === 'web' && (
+              <input
+                ref={webBackupInputRef}
+                type="file"
+                accept=".json,application/json"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (!file) return;
+                  void file.text().then(text => confirmAndRestoreRaw(text, file.size));
+                }}
+              />
+            )}
             {courses.length > 0 && (
               <Pressable onPress={handleClearCourses} style={styles.destructiveButton}>
                 <Ionicons name="trash-outline" size={16} color="#E57373" style={styles.destructiveIcon} />
@@ -652,6 +882,17 @@ const styles = StyleSheet.create({
   destructiveButton: { padding: Spacing.two, borderWidth: 1, borderColor: '#E57373', alignItems: 'center', borderRadius: Spacing.two, marginTop: Spacing.two, flexDirection: 'row', gap: Spacing.one },
   destructiveIcon: {},
   destructiveText: { color: '#E57373', fontWeight: '600' },
+  backupActionRow: { flexDirection: 'row', gap: Spacing.two, marginTop: Spacing.one },
+  backupBtn: {
+    flex: 1,
+    padding: Spacing.two,
+    borderWidth: 1,
+    borderRadius: Spacing.two,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.one,
+  },
   testButton: { padding: Spacing.two, borderWidth: 1, borderColor: '#4A90D9', alignItems: 'center', borderRadius: Spacing.two, marginTop: Spacing.two, flexDirection: 'row', gap: Spacing.one, backgroundColor: '#E6F4FE' },
   testIcon: {},
   testText: { color: '#4A90D9', fontWeight: '600' },
