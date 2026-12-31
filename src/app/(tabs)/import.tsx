@@ -2,6 +2,7 @@ import { AhuImportModal } from '@/components/AhuImportModal';
 import { CjluImportModal } from '@/components/CjluImportModal';
 import { CugbImportModal } from '@/components/CugbImportModal';
 import { ImportPreview, type ImportTargetOption } from '@/components/ImportPreview';
+import { OcrGridCropModal } from '@/components/OcrGridCropModal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { TimetableSwitcherModal } from '@/components/TimetableSwitcherModal';
@@ -10,14 +11,20 @@ import { useTheme } from '@/hooks/use-theme';
 import { loadAhuCredentials } from '@/lib/importers/ahu-credentials';
 import { mergeAhuCourseCustomizations, summarizeAhuCourseChanges } from '@/lib/importers/ahu-importer';
 import { loadCjluCredentials } from '@/lib/importers/cjlu-credentials';
+import type { OcrGridOptions } from '@/lib/importers/ocr-grid-builder';
+import { parseTimetableImage } from '@/lib/importers/ocr-importer';
 import { ImportDiagnosticsError, isNativeBridgeAvailable, parseTimetableFile } from '@/lib/importers/timetable-importer';
 import type { ReportWarning } from '@/lib/reporting/types';
+import { validateImageFile } from '@/lib/security';
 import { loadPeriodSchedule } from '@/lib/widget-data';
 import { getCurrentWeekMondayIso, inspectSemesterStartDate } from '@/lib/period-format';
 import { useTimetable } from '@/state/timetable';
 import type { ScheduledCourse } from '@/types/timetable';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as ImagePicker from 'expo-image-picker';
+import { isOcrNativeAvailable } from 'expo-paddle-ocr';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -38,6 +45,12 @@ let nativeProbeCache: boolean | null = null;
 function probeNativeOnce(): boolean {
   if (nativeProbeCache === null) nativeProbeCache = isNativeBridgeAvailable();
   return nativeProbeCache;
+}
+
+let ocrProbeCache: boolean | null = null;
+function probeOcrOnce(): boolean {
+  if (ocrProbeCache === null) ocrProbeCache = isOcrNativeAvailable();
+  return ocrProbeCache;
 }
 
 function SchoolEntry({
@@ -102,6 +115,7 @@ export default function ImportScreen() {
     importedFileName,
     semesterStartDate,
     setSemesterStartDate,
+    maxPeriods,
     profiles,
     activeProfileId,
     switchProfile,
@@ -157,6 +171,9 @@ export default function ImportScreen() {
   const [diagnosticsText, setDiagnosticsText] = useState<string | null>(null);
   // 初始化时探测一次：Expo Go 返回 false，Development / EAS Build 返回 true。
   const [nativeAvailable] = useState<boolean | null>(probeNativeOnce);
+  const [ocrAvailable] = useState<boolean>(probeOcrOnce);
+  const [ocrPickedImage, setOcrPickedImage] = useState<{ uri: string; width: number; height: number } | null>(null);
+  const [ocrRecognizing, setOcrRecognizing] = useState(false);
   const IMPORT_COOLDOWN_MS = 3000;
 
   useEffect(() => {
@@ -181,8 +198,6 @@ export default function ImportScreen() {
 
   async function choose(file?: { name: string; size?: number; type?: string; arrayBuffer: () => Promise<ArrayBuffer> } | { name: string; size?: number; type?: string; uri: string }) {
     if (!file) return;
-    // Event-handler context: Date.now() is safe here (cooldown check).
-    // eslint-disable-next-line react-hooks/purity
     const now = Date.now();
     if (now - lastImportTime < IMPORT_COOLDOWN_MS && !loading) {
       setStatus(`请等待 ${Math.ceil((IMPORT_COOLDOWN_MS - (now - lastImportTime)) / 1000)} 秒后再试`);
@@ -361,6 +376,81 @@ export default function ImportScreen() {
       { text: '取消', style: 'cancel' },
       { text: '确认清空', style: 'destructive', onPress: clearCourses },
     ]);
+  };
+
+  const handlePickOcrImage = async () => {
+    if (!ocrAvailable) {
+      Alert.alert(
+        '需要原生安装包',
+        '当前运行环境未包含离线 OCR 原生模块，请使用正式 Android 安装包（EAS Build）后再试。',
+      );
+      return;
+    }
+    try {
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 1,
+      });
+      if (picked.canceled || !picked.assets[0]) return;
+      const asset = picked.assets[0];
+      const check = validateImageFile({
+        name: asset.fileName ?? undefined,
+        size: asset.fileSize ?? undefined,
+        type: asset.mimeType ?? undefined,
+        uri: asset.uri,
+      });
+      if (!check.valid) {
+        setStatus(check.error ?? '所选图片无效');
+        return;
+      }
+      if (!asset.width || !asset.height) {
+        setStatus('无法读取图片尺寸，请换一张清晰课表截图重试');
+        return;
+      }
+      setStatus('');
+      setDiagnosticsText(null);
+      setOcrPickedImage({ uri: asset.uri, width: asset.width, height: asset.height });
+    } catch (error) {
+      setStatus(humanizeImportError(error));
+    }
+  };
+
+  const handleConfirmOcrCrop = async ({
+    croppedUri,
+    options,
+  }: {
+    croppedUri: string;
+    options: OcrGridOptions;
+  }) => {
+    setOcrRecognizing(true);
+    setStatus('');
+    setDiagnosticsText(null);
+    try {
+      const result = await parseTimetableImage(croppedUri, options);
+      setOcrPickedImage(null);
+      setPending({
+        courses: result.courses,
+        report: result.report,
+        fileName: '图片课表识别',
+      });
+    } catch (error) {
+      setOcrPickedImage(null);
+      if (error instanceof ImportDiagnosticsError) {
+        const lines = [`· ${humanizeImportError(error)}`];
+        for (const w of error.report.warnings.slice(0, 4)) lines.push(`· ${w.message}`);
+        if (error.report.warnings.length > 4) lines.push(`…等 ${error.report.warnings.length} 条警告`);
+        setDiagnosticsText(error.diagnostics ?? null);
+        setStatus(lines.join('\n'));
+      } else {
+        setStatus(humanizeImportError(error));
+      }
+    } finally {
+      setOcrRecognizing(false);
+      if (Platform.OS !== 'web') {
+        void FileSystem.deleteAsync(croppedUri, { idempotent: true }).catch(() => undefined);
+      }
+    }
   };
 
   // ---- Preview mode: the parse succeeded; confirm before committing. ----
@@ -574,6 +664,31 @@ export default function ImportScreen() {
             </>
           )}
 
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="从课表图片导入"
+            onPress={() => void handlePickOcrImage()}
+            style={[
+              styles.schoolPickerButton,
+              {
+                borderColor: theme.textSecondary + '44',
+                backgroundColor: theme.backgroundSelected + '18',
+                opacity: ocrAvailable ? 1 : 0.6,
+              },
+            ]}
+          >
+            <Ionicons name="scan-outline" size={22} color="#16A34A" />
+            <View style={styles.schoolPickerInfo}>
+              <ThemedText type="smallBold">从课表图片导入（离线 OCR）</ThemedText>
+              <ThemedText themeColor="textSecondary" style={styles.hint}>
+                {ocrAvailable
+                  ? '选择课表截图，框选表格后本地离线识别，无需联网'
+                  : '需正式 Android 安装包支持（当前环境未含离线 OCR 模块）'}
+              </ThemedText>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={theme.textSecondary} />
+          </Pressable>
+
           <ThemedText type="subtitle">选择课表文件</ThemedText>
           <Pressable
             onPress={() => Platform.OS === 'web' ? input.current?.click() : void chooseNativeFile()}
@@ -739,6 +854,20 @@ export default function ImportScreen() {
                 },
                 fileName: '中国地质大学（北京）教务系统',
               });
+            }}
+          />
+        )}
+        {ocrPickedImage && (
+          <OcrGridCropModal
+            visible
+            imageUri={ocrPickedImage.uri}
+            imageWidth={ocrPickedImage.width}
+            imageHeight={ocrPickedImage.height}
+            defaultPeriodsCount={maxPeriods}
+            recognizing={ocrRecognizing}
+            onConfirm={(res) => void handleConfirmOcrCrop(res)}
+            onCancel={() => {
+              if (!ocrRecognizing) setOcrPickedImage(null);
             }}
           />
         )}

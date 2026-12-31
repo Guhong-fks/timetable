@@ -138,4 +138,57 @@ describe('ImportPreview diagnostics & import targets', () => {
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit.mock.calls[0][1]).toEqual({ mode: 'create', profileName: '大三上学期' });
   });
+
+  it('allows adjusting weekday and period range inline and highlights overlapping courses', () => {
+    const onCommit = jest.fn();
+    const course2: ScheduledCourse = {
+      ...COURSE,
+      id: 'course-2',
+      name: '线性代数',
+      day: WeekDay.TUESDAY,
+      startPeriod: 2,
+      endPeriod: 3,
+      duration: 2,
+    };
+    let renderer!: TestRenderer.ReactTestRenderer;
+
+    act(() => {
+      renderer = TestRenderer.create(
+        <ImportPreview
+          courses={[COURSE, course2]}
+          report={{ warnings: [], suggestions: [] }}
+          fileName="图片课表识别"
+          activeProfileName="主课表"
+          onCommit={onCommit}
+          onCancel={jest.fn()}
+        />,
+      );
+    });
+
+    // Cycle course-1 weekday from Monday -> Tuesday (now overlaps course-2 at period 2!)
+    const dayBtn = renderer.root.findAll((n) => n.props.accessibilityLabel === '切换星期-高等数学')[0];
+    expect(dayBtn).toBeDefined();
+    act(() => { dayBtn.props.onPress(); });
+    expect(textContent(renderer)).toContain('与「线性代数」时间重叠');
+
+    // Adjust course-1 start/end periods: start 1->2, end 2->4
+    const incStart = renderer.root.findAll((n) => n.props.accessibilityLabel === '增加开始节次-1')[0];
+    const incEnd = renderer.root.findAll((n) => n.props.accessibilityLabel === '增加结束节次-1')[0];
+    act(() => {
+      incStart.props.onPress();
+      incEnd.props.onPress();
+      incEnd.props.onPress();
+    });
+
+    const commitBtn = findClickableByText(renderer, '导入 2 门课程');
+    act(() => { commitBtn!.props.onPress(); });
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit.mock.calls[0][0][0]).toMatchObject({
+      day: WeekDay.TUESDAY,
+      startPeriod: 2,
+      endPeriod: 4,
+      duration: 3,
+    });
+  });
 });

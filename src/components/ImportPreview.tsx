@@ -12,11 +12,15 @@
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { findCourseConflicts } from '@/lib/course-conflicts';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { WEEK_DAY_LABELS, type ScheduledCourse } from '@/types/timetable';
+import { fallbackSlot } from '@/lib/engine/recognizer';
+import { MAX_GRID_PERIOD } from '@/lib/engine/tableGrid';
+import { slot } from '@/lib/importers/parsers';
+import { WEEK_DAY_LABELS, WEEK_DAYS, type ScheduledCourse, type WeekDay } from '@/types/timetable';
 import type { ReportWarning } from '@/lib/reporting/types';
 
 export type ImportTargetOption =
@@ -42,10 +46,22 @@ function defaultProfileNameFromFile(fileName: string): string {
 
 interface RowState {
   course: ScheduledCourse;
+  day: WeekDay;
+  startPeriod: number;
+  endPeriod: number;
   name: string;
   location: string;
   teacher: string;
   included: boolean;
+}
+
+function cycleDay(day: WeekDay): WeekDay {
+  const idx = WEEK_DAYS.indexOf(day);
+  return WEEK_DAYS[(idx + 1) % WEEK_DAYS.length];
+}
+
+function clampPeriod(value: number): number {
+  return Math.min(MAX_GRID_PERIOD, Math.max(1, Math.round(value)));
 }
 
 export function ImportPreview({
@@ -62,6 +78,9 @@ export function ImportPreview({
   const [rows, setRows] = useState<RowState[]>(() =>
     courses.map((course) => ({
       course,
+      day: course.day,
+      startPeriod: clampPeriod(course.startPeriod),
+      endPeriod: clampPeriod(Math.max(course.startPeriod, course.endPeriod)),
       name: course.name,
       location: course.location.address,
       teacher: course.teacher.name,
@@ -70,6 +89,34 @@ export function ImportPreview({
   );
 
   const includedCount = useMemo(() => rows.filter((r) => r.included).length, [rows]);
+  const previewCoursesForConflict = useMemo<ScheduledCourse[]>(
+    () =>
+      rows
+        .filter((r) => r.included)
+        .map((r) => ({
+          ...r.course,
+          day: r.day,
+          startPeriod: r.startPeriod,
+          endPeriod: r.endPeriod,
+          duration: r.endPeriod - r.startPeriod + 1,
+          name: r.name.trim() || '未命名课程',
+        })),
+    [rows],
+  );
+  const conflictMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const item of previewCoursesForConflict) {
+      const conflicts = findCourseConflicts(
+        { day: item.day, startPeriod: item.startPeriod, endPeriod: item.endPeriod, weekList: item.weekList },
+        previewCoursesForConflict,
+        item.id,
+      );
+      if (conflicts.length > 0) {
+        map.set(item.id, conflicts.map(c => c.courseName));
+      }
+    }
+    return map;
+  }, [previewCoursesForConflict]);
   const issueWarnings = useMemo(
     () => report.warnings.filter((warning) => warning.severity !== 'info'),
     [report.warnings],
@@ -79,19 +126,37 @@ export function ImportPreview({
     [issueWarnings],
   );
 
-  const patchRow = (index: number, patch: Partial<RowState>) => {
-    setRows((current) => current.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  const patchRow = (
+    index: number,
+    patch: Partial<RowState> | ((row: RowState) => Partial<RowState>),
+  ) => {
+    setRows((current) =>
+      current.map((r, i) => {
+        if (i !== index) return r;
+        const resolved = typeof patch === 'function' ? patch(r) : patch;
+        return { ...r, ...resolved };
+      }),
+    );
   };
 
   const commit = () => {
     const kept = rows
       .filter((r) => r.included)
-      .map((r): ScheduledCourse => ({
-        ...r.course,
-        name: r.name.trim() || '未命名课程',
-        location: { address: r.location.trim() },
-        teacher: { name: r.teacher.trim() },
-      }));
+      .map((r): ScheduledCourse => {
+        const start = clampPeriod(r.startPeriod);
+        const end = clampPeriod(Math.max(start, r.endPeriod));
+        return {
+          ...r.course,
+          day: r.day,
+          startPeriod: start,
+          endPeriod: end,
+          duration: end - start + 1,
+          timeSlot: slot(start, end) ?? fallbackSlot(start),
+          name: r.name.trim() || '未命名课程',
+          location: { address: r.location.trim() },
+          teacher: { name: r.teacher.trim() },
+        };
+      });
     const target: ImportTargetOption =
       targetMode === 'create'
         ? { mode: 'create', profileName: newProfileName.trim() || defaultProfileNameFromFile(fileName) }
@@ -126,11 +191,16 @@ export function ImportPreview({
             )}
           </ThemedView>
         )}
-        {rows.map((row, index) => (
+        {rows.map((row, index) => {
+          const rowConflicts = row.included ? (conflictMap.get(row.course.id) ?? []) : [];
+          return (
           <ThemedView
             key={row.course.id}
             type="backgroundElement"
-            style={[styles.card, { borderColor: row.included ? theme.textSecondary + '33' : theme.textSecondary + '18' }]}
+            style={[
+              styles.card,
+              { borderColor: rowConflicts.length > 0 ? '#D6913A' : row.included ? theme.textSecondary + '33' : theme.textSecondary + '18' },
+            ]}
           >
             <View style={styles.cardHead}>
               <Pressable
@@ -146,14 +216,82 @@ export function ImportPreview({
                   color={row.included ? '#208AEF' : theme.text}
                 />
               </Pressable>
-              <ThemedText type="small" style={{ color: theme.text, fontWeight: '600' }}>
-                {WEEK_DAY_LABELS[row.course.day]} 第{row.course.startPeriod}
-                {row.course.endPeriod !== row.course.startPeriod ? `-${row.course.endPeriod}` : ''}节 ·{' '}
+              <Pressable
+                onPress={() => patchRow(index, { day: cycleDay(row.day) })}
+                accessibilityRole="button"
+                accessibilityLabel={`切换星期-${row.name || index + 1}`}
+                style={[styles.dayBadge, { borderColor: border, backgroundColor: theme.background }]}
+              >
+                <ThemedText type="smallBold">{WEEK_DAY_LABELS[row.day]}</ThemedText>
+              </Pressable>
+              <View style={styles.periodEditRow}>
+                <ThemedText type="small" themeColor="textSecondary">第</ThemedText>
+                <Pressable
+                  onPress={() =>
+                    patchRow(index, (r) => {
+                      const nextStart = clampPeriod(r.startPeriod - 1);
+                      return { startPeriod: nextStart, endPeriod: Math.max(nextStart, r.endPeriod) };
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`减少开始节次-${index + 1}`}
+                  style={[styles.miniStep, { borderColor: border }]}
+                >
+                  <ThemedText type="small">−</ThemedText>
+                </Pressable>
+                <ThemedText type="smallBold" style={styles.periodNumText}>{row.startPeriod}</ThemedText>
+                <Pressable
+                  onPress={() =>
+                    patchRow(index, (r) => {
+                      const nextStart = clampPeriod(r.startPeriod + 1);
+                      return { startPeriod: nextStart, endPeriod: Math.max(nextStart, r.endPeriod) };
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`增加开始节次-${index + 1}`}
+                  style={[styles.miniStep, { borderColor: border }]}
+                >
+                  <ThemedText type="small">+</ThemedText>
+                </Pressable>
+                <ThemedText type="small" themeColor="textSecondary">-</ThemedText>
+                <Pressable
+                  onPress={() =>
+                    patchRow(index, (r) => ({
+                      endPeriod: clampPeriod(Math.max(r.startPeriod, r.endPeriod - 1)),
+                    }))
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`减少结束节次-${index + 1}`}
+                  style={[styles.miniStep, { borderColor: border }]}
+                >
+                  <ThemedText type="small">−</ThemedText>
+                </Pressable>
+                <ThemedText type="smallBold" style={styles.periodNumText}>{row.endPeriod}</ThemedText>
+                <Pressable
+                  onPress={() =>
+                    patchRow(index, (r) => ({
+                      endPeriod: clampPeriod(r.endPeriod + 1),
+                    }))
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`增加结束节次-${index + 1}`}
+                  style={[styles.miniStep, { borderColor: border }]}
+                >
+                  <ThemedText type="small">+</ThemedText>
+                </Pressable>
+                <ThemedText type="small" themeColor="textSecondary">节</ThemedText>
+              </View>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.weeksChip}>
                 {row.course.weekList.length
                   ? `${row.course.weekList[0]}-${row.course.weekList[row.course.weekList.length - 1]}周`
                   : '全学期'}
               </ThemedText>
             </View>
+            {rowConflicts.length > 0 && (
+              <ThemedText type="small" style={styles.conflictHint}>
+                ⚠ 与「{rowConflicts.slice(0, 2).join('、')}」时间重叠，请核对节次或星期
+              </ThemedText>
+            )}
             <TextInput
               value={row.name}
               onChangeText={(text) => patchRow(index, { name: text })}
@@ -178,7 +316,8 @@ export function ImportPreview({
               />
             </View>
           </ThemedView>
-        ))}
+          );
+        })}
       </ScrollView>
       <ThemedView type="backgroundElement" style={styles.footerWrap}>
         <View style={styles.targetSection}>
@@ -264,8 +403,26 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
     borderWidth: 1,
   },
-  cardHead: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  cardHead: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   check: { padding: 2 },
+  dayBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  periodEditRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  miniStep: {
+    width: 22,
+    height: 22,
+    borderRadius: 5,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  periodNumText: { minWidth: 16, textAlign: 'center' },
+  weeksChip: { marginLeft: 'auto', fontSize: 12 },
+  conflictHint: { color: '#D6913A', fontSize: 12 },
   input: {
     borderWidth: 1,
     borderRadius: Spacing.two,
