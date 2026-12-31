@@ -44,3 +44,5 @@ example
 
 # downloaded OCR ONNX weights (auto-fetched via scripts/fetch-ocr-models.js in eas-build-pre-install)
 modules/expo-paddle-ocr/android/src/main/assets/paddleocr/*.onnx
+modules/*/android/build/
+modules/*/android/.cxx/

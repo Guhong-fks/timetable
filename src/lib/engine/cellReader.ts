@@ -49,6 +49,66 @@ const DETAILISH = /[/:；;＝=]|[（(]\s*\d|[、,，]/;
 const MARKERS = /[★○△☆◆●✦✚◎〇]/g;
 /** Trailing CJK teacher name after a location keyword (安大 style). */
 const TRAILING_TEACHER = /[　\s]+([\u4e00-\u9fa5]{2,4})\s*$/;
+/**
+ * Trailing CJK teacher name(s) immediately following a room number or closing
+ * bracket without whitespace — common in offline OCR where spaces between
+ * ASCII room codes (`B316`, `D304(灵活多变)`, `A楼[实验中心]`) and CJK names are omitted.
+ */
+const COMPACT_TRAILING_TEACHER =
+  /((?:[A-Za-z]?\d{1,4}(?:[(（][^()（）]{1,12}[)）])?|[\]】]))([\u4e00-\u9fa5]{2,4}(?:[/／][\u4e00-\u9fa5]{2,4})*)\s*$/;
+const NON_TEACHER_TAIL_RE = /^(?:全校|校区|教学楼|实验楼|实验室|教室|中心|操场|体育馆|运动场|语音室|机房)$/;
+
+function expandTeacherList(raw: string): string {
+  const names = raw
+    .split(/[/／、，,;；]/)
+    .map((s) => s.trim())
+    .filter((s) => /^[\u4e00-\u9fa5·]{2,4}$/.test(s));
+  return names.length ? names.join('、') : raw.trim();
+}
+
+function extractTrailingTeacherFromLine(ln: string): { teacher: string; strippedLine: string } | null {
+  const multi = /(?:[　\s]|^)([\u4e00-\u9fa5]{2,4}(?:[/／][\u4e00-\u9fa5]{2,4})+)\s*$/.exec(ln);
+  if (multi) {
+    return {
+      teacher: expandTeacherList(multi[1]),
+      strippedLine: ln.slice(0, multi.index),
+    };
+  }
+  const single = TRAILING_TEACHER.exec(ln);
+  if (single && !isDayHeaderText(single[1]) && !NON_TEACHER_TAIL_RE.test(single[1])) {
+    return {
+      teacher: single[1],
+      strippedLine: ln.slice(0, single.index),
+    };
+  }
+  const compact = COMPACT_TRAILING_TEACHER.exec(ln);
+  if (compact) {
+    const candidate = compact[2];
+    const parts = candidate.split(/[/／]/);
+    const valid = parts.every(
+      (p) => !isDayHeaderText(p) && !NON_TEACHER_TAIL_RE.test(p) && !/[楼室场馆班级]$/.test(p),
+    );
+    if (valid) {
+      return {
+        teacher: expandTeacherList(candidate),
+        strippedLine: ln.slice(0, compact.index + compact[1].length),
+      };
+    }
+  }
+  return null;
+}
+
+function cleanUnlabeledLocationLine(ln: string): string {
+  const trailing = extractTrailingTeacherFromLine(ln);
+  const base = trailing ? trailing.strippedLine : ln;
+  return base
+    .replace(PERIOD_PAREN, '')
+    .replace(MARKERS, '')
+    .replace(/校区/g, ' ')
+    .replace(/[(（][^)（）]*[)）]/g, '')
+    .replace(/^[;；.。、:：\s]+|[;；.。、:：\s]+$/g, '')
+    .trim();
+}
 
 /**
  * Continuation-fragment test (first line of a cell). True for the hard-wrap
@@ -221,13 +281,20 @@ export function readCourseCells(
     return [];
   }
 
+  const codeMatches = [...full.matchAll(new RegExp(CODE_ANY.source, 'g'))];
+  const firstBlock = codeMatches.length > 1 && (codeMatches[1].index ?? -1) > 0
+    ? full.slice(0, codeMatches[1].index)
+    : full;
+
   // ---- weeks ----
   const weeksParts: string[] = [];
-  const wm = WEEKS_IN_PAREN.exec(full);
-  if (wm && !wm[1].includes('节')) {
-    weeksParts.push(wm[1].replace(/\s+/g, ''));
+  for (const wm of firstBlock.matchAll(new RegExp(WEEKS_IN_PAREN.source, 'g'))) {
+    if (wm[1] && !wm[1].includes('节')) {
+      const spec = wm[1].replace(/\s+/g, '');
+      if (!weeksParts.includes(spec)) weeksParts.push(spec);
+    }
   }
-  const outsideText = full.replace(/[(（][^)（）]*[)）]/g, ' ');
+  const outsideText = firstBlock.replace(/[(（][^)（）]*[)）]/g, ' ');
   for (const m of outsideText.matchAll(WEEKS_OUTSIDE)) {
     const spec = m[0].replace(/\s+/g, '');
     if (!weeksParts.includes(spec)) weeksParts.push(spec);
@@ -248,29 +315,16 @@ export function readCourseCells(
   // by '、'. The stored model is a single string (teacher.name), so the
   // join preserves every teacher without a data-model migration.
   let teacher: string | null = null;
-  const expandTeacherList = (raw: string): string => {
-    const names = raw
-      .split(/[/／、，,;；]/)
-      .map((s) => s.trim())
-      .filter((s) => /^[\u4e00-\u9fa5·]{2,4}$/.test(s));
-    return names.length ? names.join('、') : raw.trim();
-  };
-  const tm = TEACHER_LABELED.exec(full);
+  const tm = TEACHER_LABELED.exec(firstBlock);
   if (tm && tm[1].trim()) {
     teacher = expandTeacherList(tm[1]);
   } else {
     // 安大 style: trailing 2-4 char CJK name(s) after the location on a line.
-    for (const ln of cell.text.split('\n')) {
+    for (const ln of firstBlock.split('\n')) {
       if (!/(楼|室|场|馆|球场)/.test(ln)) continue;
-      // Multi-teacher tail: '…笃行北楼A楼[…]  王章银/王蓉蓉/尹晓峰/…'
-      const multi = /(?:[　\s]|^)([\u4e00-\u9fa5]{2,4}(?:[/／][\u4e00-\u9fa5]{2,4}){1,})\s*$/.exec(ln);
-      if (multi) {
-        teacher = expandTeacherList(multi[1]);
-        break;
-      }
-      const m2 = TRAILING_TEACHER.exec(ln);
-      if (m2 && !isDayHeaderText(m2[1])) {
-        teacher = m2[1];
+      const extracted = extractTrailingTeacherFromLine(ln);
+      if (extracted) {
+        teacher = extracted.teacher;
         break;
       }
     }
@@ -278,7 +332,7 @@ export function readCourseCells(
     // (…沈进东 ends one cell, '/教学班:…' starts the next; the name prefix
     // form '程薇娟/教学班' also carries it before the label).
     if (!teacher) {
-      const m3 = /(?:^|[\n/])([\u4e00-\u9fa5]{2,4})\/(?:教师|教学班)[:：]/.exec(full);
+      const m3 = /(?:^|[\n/])([\u4e00-\u9fa5]{2,4})\/(?:教师|教学班)[:：]/.exec(firstBlock);
       if (m3) teacher = m3[1];
     }
   }
@@ -286,7 +340,7 @@ export function readCourseCells(
   // ---- location ----
   const addrParts: string[] = [];
   for (const rx of [CAMPUS_LABELED, BUILDING_LABELED, VENUE_LABELED]) {
-    const mm = rx.exec(full);
+    const mm = rx.exec(firstBlock);
     const v = mm?.[1]?.trim();
     if (v && v !== '无' && v !== '无楼号' && v !== '未排地点' && !addrParts.includes(v)) {
       addrParts.push(v);
@@ -295,20 +349,9 @@ export function readCourseCells(
   let location = addrParts.join(' ');
   if (!location) {
     // 安大 style: the detail line minus markers/period-paren/trailing teacher.
-    for (const ln of cell.text.split('\n')) {
+    for (const ln of firstBlock.split('\n')) {
       if (!/(楼|室|场|馆|球场)/.test(ln)) continue;
-      const loc = ln
-        .replace(PERIOD_PAREN, '')
-        .replace(MARKERS, '')
-        .replace(/校区/g, ' ')
-        // Strip a trailing teacher chain — a multi-teacher course lists
-        // '王章银/王蓉蓉/…' after the location; that belongs to the teacher
-        // field, not the address.
-        .replace(/[　\s]+[\u4e00-\u9fa5]{2,4}(?:[/／][\u4e00-\u9fa5]{2,4})+\s*$/, '')
-        .replace(TRAILING_TEACHER, '')
-        .replace(/[(（][^)（）]*[)）]/g, '')
-        .replace(/^[;；.。、:：\s]+|[;；.。、:：\s]+$/g, '')
-        .trim();
+      const loc = cleanUnlabeledLocationLine(ln);
       if (loc) {
         location = loc;
         break;
@@ -318,7 +361,7 @@ export function readCourseCells(
 
   // ---- name ----
   let name: string | null = null;
-  for (const ln of cell.text.split('\n')) {
+  for (const ln of firstBlock.split('\n')) {
     // Inline form: '电路与模拟电子技术★ (6-7节)1-3周,.../教师:安斯光/...'
     const seg = ln.split(/[/／]/)[0].split(/[(（]/)[0];
     const clean = seg
@@ -326,6 +369,7 @@ export function readCourseCells(
       .replace(MARKERS, '')
       .replace(/[　\s]+$/, '')
       .replace(/^[;；.。、:：\s]+|[;；.。、:：\s]+$/g, '')
+      .replace(/^(.{4,})\1$/, '$1')
       .trim();
     if (clean && !/^[A-Za-z0-9.\-\s]+$/.test(clean) && !DETAILISH.test(clean)) {
       name = clean;
@@ -349,7 +393,6 @@ export function readCourseCells(
   // '…形势与政策…(18周)(8-10节)…'). Every course-code boundary after the
   // first starts a new course block; split and read each in turn.
   const out: CourseFields[] = [main];
-  const codeMatches = [...full.matchAll(new RegExp(CODE_ANY.source, 'g'))];
   for (let ci = 1; ci < codeMatches.length; ci++) {
     const cut = codeMatches[ci].index ?? -1;
     const cutEnd = ci + 1 < codeMatches.length ? (codeMatches[ci + 1].index ?? full.length) : full.length;
@@ -380,6 +423,7 @@ export function readCourseCells(
         .replace(MARKERS, '')
         .replace(/[　\s]+$/, '')
         .replace(/^[;；.。、:：\s]+|[;；.。、:：\s]+$/g, '')
+        .replace(/^(.{4,})\1$/, '$1')
         .trim();
       if (clean && !/^[A-Za-z0-9.\-\s]+$/.test(clean) && !DETAILISH.test(clean)) {
         candidate = clean;
@@ -394,17 +438,21 @@ export function readCourseCells(
       }
     }
     if (candidate) extra.name = candidate;
-    // Weeks: parens content around the period marker, plus outside-paren
+    // Weeks: all parens content around period markers, plus outside-paren
     // forms ('8周,14周') on the block's own text.
-    const wm2 = WEEKS_IN_PAREN.exec(blockText);
-    if (wm2 && !wm2[1].includes('节')) extra.weeksSpec = wm2[1].replace(/\s+/g, '');
+    const extraWeeks: string[] = [];
+    for (const wm2 of blockText.matchAll(new RegExp(WEEKS_IN_PAREN.source, 'g'))) {
+      if (wm2[1] && !wm2[1].includes('节')) {
+        const spec = wm2[1].replace(/\s+/g, '');
+        if (!extraWeeks.includes(spec)) extraWeeks.push(spec);
+      }
+    }
     const blockOutside = blockText.replace(/[(（][^)（）]*[)）]/g, ' ');
     for (const m of blockOutside.matchAll(WEEKS_OUTSIDE)) {
       const spec = m[0].replace(/\s+/g, '');
-      if (!extra.weeksSpec?.includes(spec)) {
-        extra.weeksSpec = extra.weeksSpec ? `${extra.weeksSpec},${spec}` : spec;
-      }
+      if (!extraWeeks.includes(spec)) extraWeeks.push(spec);
     }
+    extra.weeksSpec = extraWeeks.length ? extraWeeks.join(',') : null;
     // Teacher: labeled or trailing form.
     const tt = TEACHER_LABELED.exec(blockText);
     if (tt && tt[1].trim()) {
@@ -412,14 +460,9 @@ export function readCourseCells(
     } else {
       for (const ln of blockText.split('\n')) {
         if (!/(楼|室|场|馆|球场)/.test(ln)) continue;
-        const multiT = /(?:[　\s]|^)([\u4e00-\u9fa5]{2,4}(?:[/／][\u4e00-\u9fa5]{2,4})+)\s*$/.exec(ln);
-        if (multiT) {
-          extra.teacher = expandTeacherList(multiT[1]);
-          break;
-        }
-        const singleT = TRAILING_TEACHER.exec(ln);
-        if (singleT && !isDayHeaderText(singleT[1])) {
-          extra.teacher = singleT[1];
+        const extracted = extractTrailingTeacherFromLine(ln);
+        if (extracted) {
+          extra.teacher = extracted.teacher;
           break;
         }
       }
@@ -439,15 +482,7 @@ export function readCourseCells(
     if (!blockLocation) {
       for (const ln of blockText.split('\n')) {
         if (!/(楼|室|场|馆|球场)/.test(ln)) continue;
-        const loc = ln
-          .replace(PERIOD_PAREN, '')
-          .replace(MARKERS, '')
-          .replace(/校区/g, ' ')
-          .replace(/[　\s]+[\u4e00-\u9fa5]{2,4}(?:[/／][\u4e00-\u9fa5]{2,4})+\s*$/, '')
-          .replace(TRAILING_TEACHER, '')
-          .replace(/[(（][^)（）]*[)）]/g, '')
-          .replace(/^[;；.。、:：\s]+|[;；.。、:：\s]+$/g, '')
-          .trim();
+        const loc = cleanUnlabeledLocationLine(ln);
         if (loc) {
           blockLocation = loc;
           break;

@@ -94,9 +94,12 @@ const PERIOD_SINGLE_RE = /[(（]\s*(\d{1,2})\s*节\s*[)）]/;
 const PERIOD_ANCHOR_RE = /^第?\s*(\d{1,2})\s*节?$/;
 const FOOTER_NOTE_RE = /^备注\s*[:：]/;
 const CLASS_END_SUFFIX_RE = /(?:班|级|全校|专业)\s*$/;
+const CLASS_START_RE = /^(?:\d{2,4}级|全校$|班级|教学班)/;
 const PREV_METADATA_HINT_RE = /(?:校区|楼|室|场|馆|周|节|教师|地点|教学班|学分|\d{4,})/;
-const WEEK_OR_PERIOD_START_RE = /^[(（]\s*\d/;
+const LOCATION_LINE_START_RE = /^(?:@|[\u4e00-\u9fa5]{1,6}(?:校区|楼|室|场|馆|球场|中心)[A-Za-z0-9\-一二三四五六七八九十]|(?:东|西|南|北|主|新|老)区\d)/;
+const WEEK_OR_PERIOD_START_RE = /^[(（]\s*[\dlI|]/;
 const CONTINUATION_START_RE = /^(?:节|周)?[)）\]】]/;
+const TITLE_PAREN_SUFFIX_RE = /^[(（][^0-9周节]{1,5}[)）]$/;
 const TRAILING_CONNECTOR_RE = /[-~～—–/、,:：]$/;
 
 function clamp(value: number, min: number, max: number): number {
@@ -177,13 +180,17 @@ export function fixStructuredOcrTypos(text: string): string {
     // Normalize letter O/o to digit 0 when attached to digits inside week/period spans
     fixed = fixed.replace(/(?<=\d)[Oo](?=\d|[-~～—–,，、周节)）])/g, '0');
     fixed = fixed.replace(/(?<=[-–—~～,，、(（\s])[Oo](?=\d)/g, '0');
+    // Normalize OCR-misread decimal dots between digits inside week lists (e.g. `1-3.5-18周` → `1-3,5-18周`)
+    if (fixed.includes('周')) {
+      fixed = fixed.replace(/(?<=\d)\.(?=\d)/g, ',');
+    }
     return fixed;
   });
 }
 
 function isTruncatedAlnumContinuation(prevText: string, currText: string): boolean {
-  // Course code wrapped mid-number: `202620271-GG3200` + `8.097`
-  if (/\d{6,}-[A-Za-z0-9]+$/.test(prevText) && /^[A-Za-z0-9.]/.test(currText)) return true;
+  // Course code wrapped mid-number or right after dot: `202620271-GG3200` + `8.097`, `202620271-ZJ35074.` + `001`
+  if (/\d{6,}-[A-Za-z0-9]+\.?$/.test(prevText) && /^[A-Za-z0-9.]/.test(currText)) return true;
   // Room/building number wrapped mid-digits: `博学北楼B31` + `6 何天博`
   if (/[A-Za-z]\d{1,3}$/.test(prevText) && /^\d/.test(currText)) return true;
   return false;
@@ -196,6 +203,14 @@ function isTruncatedAlnumContinuation(prevText: string, currText: string): boole
  */
 export function dewrapClusterRows(rows: VisualRow[], colWidth: number): string[] {
   if (rows.length === 0) return [];
+  // Only tighten colWidth slightly when a dense multi-line card (4+ rows) lives
+  // inside a narrower edge column; never shrink colWidth for compact 2-3 line cards.
+  const maxRowW = Math.max(...rows.map(r => r.w));
+  const effectiveColW = colWidth > 0
+    ? (rows.length >= 4 && maxRowW >= colWidth * 0.65 && maxRowW < colWidth * 0.92
+        ? Math.min(colWidth, maxRowW * 1.06)
+        : colWidth)
+    : maxRowW;
   const joined: { text: string; lastRow: VisualRow }[] = [{ text: rows[0].text, lastRow: rows[0] }];
 
   for (let i = 1; i < rows.length; i++) {
@@ -205,32 +220,38 @@ export function dewrapClusterRows(rows: VisualRow[], colWidth: number): string[]
     const prevText = prevEntry.text;
     const prevRow = prevEntry.lastRow;
 
-    // Tier 1: high-confidence structural continuation
-    const tier1 =
-      hasUnclosedBracket(prevText) ||
-      TRAILING_CONNECTOR_RE.test(prevText) ||
-      CONTINUATION_START_RE.test(curr.text) ||
-      isTruncatedAlnumContinuation(prevText, curr.text);
+    const prevLooksLikeMetaOrTail =
+      CLASS_END_SUFFIX_RE.test(prevText) ||
+      PREV_METADATA_HINT_RE.test(prevText) ||
+      CODE_ANY.test(prevText);
+    const currStartsMeta =
+      CODE_ANY.test(curr.text) ||
+      WEEK_OR_PERIOD_START_RE.test(curr.text);
+    const currStartsClassOrScope = CLASS_START_RE.test(curr.text);
+    const currStartsStandaloneLocation =
+      !prevLooksLikeMetaOrTail && LOCATION_LINE_START_RE.test(curr.text);
+    const nextIsCourseMeta =
+      next !== undefined &&
+      (CODE_ANY.test(next.text) || WEEK_OR_PERIOD_START_RE.test(next.text));
 
-    // Tier 2: cautious wide-line continuation with multi-course guardrails.
-    // Allows joining a 2-line wrapped course title right above its course code
-    // (e.g. `数字电路与逻辑` + `设计`, `形势与政策 形势与` + `政策（三）`),
-    // while blocking gluing a previous course's metadata/class tail onto the
-    // start of a second stacked course.
+    // Tier 1: high-confidence structural continuation (never let an unclosed
+    // bracket swallow a subsequent course code or class-roster line)
+    const tier1 =
+      !currStartsMeta &&
+      !currStartsClassOrScope &&
+      (hasUnclosedBracket(prevText) ||
+        TRAILING_CONNECTOR_RE.test(prevText) ||
+        CONTINUATION_START_RE.test(curr.text) ||
+        isTruncatedAlnumContinuation(prevText, curr.text) ||
+        (!prevLooksLikeMetaOrTail && TITLE_PAREN_SUFFIX_RE.test(curr.text)));
+
+    // Tier 2: cautious wide-line continuation with multi-course & App-card guardrails.
     let tier2 = false;
-    if (!tier1 && colWidth > 0 && prevRow.w >= colWidth * 0.85) {
-      const nextIsCourseMeta =
-        next !== undefined &&
-        (CODE_ANY.test(next.text) || WEEK_OR_PERIOD_START_RE.test(next.text));
-      const prevLooksLikeMetaOrTail =
-        CLASS_END_SUFFIX_RE.test(prevText) ||
-        PREV_METADATA_HINT_RE.test(prevText) ||
-        CODE_ANY.test(prevText);
-      const currStartsMeta =
-        CODE_ANY.test(curr.text) ||
-        WEEK_OR_PERIOD_START_RE.test(curr.text);
+    if (!tier1 && effectiveColW > 0 && prevRow.w >= effectiveColW * 0.78) {
       const guardrailBlocked =
         currStartsMeta ||
+        currStartsClassOrScope ||
+        currStartsStandaloneLocation ||
         CLASS_END_SUFFIX_RE.test(prevText) ||
         (nextIsCourseMeta && prevLooksLikeMetaOrTail);
       if (!guardrailBlocked) {
@@ -332,7 +353,7 @@ function detectColumns(
         ? clamp(centers[0] - stepX / 2, 0, imageWidth)
         : (centers[d - 1] + centers[d]) / 2;
       const right = d === effectiveDays - 1
-        ? imageWidth
+        ? clamp(centers[d] + stepX / 2, centers[d], imageWidth)
         : (centers[d] + centers[d + 1]) / 2;
       colBounds.push({ left, right });
     }
@@ -747,9 +768,15 @@ export function buildGridCellsFromOcr(
       const prev = currentRows[currentRows.length - 1];
       const curr = visualRows[i];
       const gap = curr.y1 - prev.y2;
+      const hasBothBg = Boolean(prev.bgRgb && curr.bgRgb);
       const colorDist = rgbDistance(prev.bgRgb, curr.bgRgb);
+      const sameCardColor = hasBothBg && colorDist <= 22;
 
-      const splitByGap = gap > medianLineH * 1.1;
+      // Within the same card background color, allow slightly wider gaps (e.g. a
+      // single low-confidence character dropped between lines) unless the previous
+      // line clearly ended a class roster tail before a new course card.
+      const gapFactor = sameCardColor && !CLASS_END_SUFFIX_RE.test(prev.text) ? 1.65 : 1.1;
+      const splitByGap = gap > medianLineH * gapFactor;
       const splitByColor =
         (colorDist > 28 && gap > medianLineH * 0.15) ||
         (colorDist > 45 && gap >= -medianLineH * 0.1);
@@ -764,10 +791,41 @@ export function buildGridCellsFromOcr(
     flushCluster(currentRows);
   }
 
+  // Merge orphan class-roster/metadata fragments back into their parent card if
+  // they have no period marker or course code and start like a class list right
+  // below a same-column card (prevents ghost courses after dropped OCR lines).
+  const mergedClusters: CardCluster[] = [];
+  for (const cluster of clusters) {
+    const prev = mergedClusters[mergedClusters.length - 1];
+    const isOrphanClassTail =
+      prev !== undefined &&
+      prev.dayIdx === cluster.dayIdx &&
+      cluster.explicitPeriods === null &&
+      !CODE_ANY.test(cluster.text) &&
+      CLASS_START_RE.test(cluster.text.trim()) &&
+      cluster.y1 - prev.y2 <= medianLineH * 3;
+    if (isOrphanClassTail) {
+      const combinedRows = [...prev.rows, ...cluster.rows];
+      const colW = colBounds[prev.dayIdx].right - colBounds[prev.dayIdx].left;
+      const lines = dewrapClusterRows(combinedRows, colW);
+      const text = lines.join('\n');
+      prev.rows = combinedRows;
+      prev.lines = lines;
+      prev.text = text;
+      prev.x1 = Math.min(prev.x1, cluster.x1);
+      prev.y1 = Math.min(prev.y1, cluster.y1);
+      prev.x2 = Math.max(prev.x2, cluster.x2);
+      prev.y2 = Math.max(prev.y2, cluster.y2);
+      prev.explicitPeriods = prev.explicitPeriods ?? extractExplicitPeriods(text);
+    } else {
+      mergedClusters.push(cluster);
+    }
+  }
+
   // Build 3-layer row bands using left digit anchors + text `(X-Y节)` boundary calibration
   const { bands, totalPeriods, calibratedCount } = buildRowBands(
     periodAnchors,
-    clusters,
+    mergedClusters,
     headerBottomY,
     bodyBottomY,
     options.periodsCount,
@@ -804,7 +862,7 @@ export function buildGridCellsFromOcr(
 
   // Course anchor cells grouped by (dayIdx, startPeriod) to handle rare duplicate anchors cleanly
   const placed = new Map<string, { dayIdx: number; startPeriod: number; endPeriod: number; texts: string[] }>();
-  for (const cluster of clusters) {
+  for (const cluster of mergedClusters) {
     const geom = mapClusterToPeriodSpan(cluster, bands, medianLineH);
     const startPeriod = cluster.explicitPeriods?.start ?? geom.startPeriod;
     const endPeriod = cluster.explicitPeriods?.end ?? geom.endPeriod;
@@ -854,7 +912,7 @@ export function buildGridCellsFromOcr(
       headerDetected,
       periodAnchorCount: periodAnchors.size,
       textCalibratedBoundaries: calibratedCount,
-      clusterCount: clusters.length,
+      clusterCount: mergedClusters.length,
       droppedLowConfidence,
     },
   };

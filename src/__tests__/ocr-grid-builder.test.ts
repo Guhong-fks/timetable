@@ -259,4 +259,57 @@ describe('ocr-grid-builder — multi-style & edge-case coverage', () => {
     expect(courses[0].endPeriod).toBe(14);
     expect(courses[0].weekList).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
+
+  it('Scenario 6: handles OCR-typical wrapped titles, space-less room+teacher, multi-segment weeks, and orphan class tails', () => {
+    expect(fixStructuredOcrTypos('(1-3.5-18周)(1-2节)')).toBe('(1-3,5-18周)(1-2节)');
+
+    const CARD: [number, number, number] = [232, 236, 244];
+    const lines: OcrLine[] = [
+      boxLine('星期一', 95, 16, 145, 34),
+      boxLine('星期二', 210, 16, 260, 34),
+      boxLine('星期三', 325, 16, 375, 34),
+      boxLine('星期四', 440, 16, 490, 34),
+      boxLine('星期五', 555, 16, 605, 34),
+
+      // Wrapped 2-line title + dot-wrapped code + multi-segment weeks + space-less room+teacher
+      boxLine('数字电路与逻辑', 64, 60, 156, 76, { bgRgb: CARD }),
+      boxLine('设计', 64, 78, 94, 94, { bgRgb: CARD }),
+      boxLine('202620271-ZH35091.', 64, 96, 166, 112, { bgRgb: CARD }),
+      boxLine('001', 64, 114, 88, 130, { bgRgb: CARD }),
+      boxLine('（1周）（3-5节）基苑校区博学南楼D304（灵活多变）程鸿', 64, 132, 166, 148, { bgRgb: CARD }),
+      boxLine('（2-9.11~15周）（3-5节）基苑校区博学南楼D405程鸿', 64, 150, 166, 166, { bgRgb: CARD }),
+      boxLine('（17~18周）（3-5节）基苑校区博学北楼B112程鸿', 64, 168, 166, 184, { bgRgb: CARD }),
+      // Dropped low-confidence char creating a gap before class tail -> must not spawn ghost course
+      boxLine('噪', 64, 186, 76, 200, { confidence: 0.35, bgRgb: CARD }),
+      boxLine('25级电子信息工程拔尖班', 64, 204, 166, 220, { bgRgb: CARD }),
+
+      // Unclosed bracket must NOT swallow following class line
+      boxLine('大学物理实验A', 180, 300, 270, 316, { bgRgb: CARD }),
+      boxLine('（下）', 180, 318, 210, 334, { bgRgb: CARD }),
+      boxLine('202620271-GG32010.061', 180, 336, 282, 352, { bgRgb: CARD }),
+      boxLine('（2周）（6-9节）馨苑校区笃行北楼A楼[实验中心王章银/王蓉蓉', 180, 354, 282, 370, { bgRgb: CARD }),
+      boxLine('25级电子信息工程3班', 180, 372, 282, 388, { bgRgb: CARD }),
+    ];
+
+    const ocr: OcrResult = { imageWidth: 640, imageHeight: 700, elapsedMs: 320, lines };
+    const report = ParseReport.getInstance();
+    report.clear();
+
+    const { cells } = buildGridCellsFromOcr(ocr, { daysCount: 5, periodsCount: 13 }, report);
+    const courses = recognizeGridCells(cells, report);
+
+    expect(courses).toHaveLength(2);
+
+    const digital = courses.find(c => c.day === WeekDay.MONDAY)!;
+    expect(digital.name).toBe('数字电路与逻辑设计');
+    expect(digital.startPeriod).toBe(3);
+    expect(digital.endPeriod).toBe(5);
+    expect(digital.teacher?.name).toBe('程鸿');
+    expect(digital.location.address).toContain('博学南楼D304');
+    expect(digital.weekList).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 17, 18]);
+
+    const exp = courses.find(c => c.day === WeekDay.TUESDAY)!;
+    expect(exp.name).toBe('大学物理实验A');
+    expect(exp.location.address).not.toContain('25级');
+  });
 });

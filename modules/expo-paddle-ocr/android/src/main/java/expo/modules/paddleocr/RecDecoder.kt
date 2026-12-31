@@ -20,39 +20,40 @@ internal class RecDecoder(private val dict: List<String>) {
   ): List<Pair<String, Float>> {
     val results = ArrayList<Pair<String, Float>>(batchSize)
     val sb = StringBuilder()
+    val stepBuf = FloatArray(numClasses)
+    val dictSize = dict.size
 
+    buffer.rewind()
     for (b in 0 until batchSize) {
       sb.setLength(0)
       var prevIndex = 0
       var confSum = 0f
       var charCount = 0
-      val batchOffset = b * timeSteps * numClasses
 
       for (t in 0 until timeSteps) {
-        val stepOffset = batchOffset + t * numClasses
+        // Bulk native copy (1 memcpy per timestep instead of 6,625 DirectFloatBuffer.get calls)
+        buffer.get(stepBuf, 0, numClasses)
         var bestIdx = 0
-        var bestVal = Float.NEGATIVE_INFINITY
-        var minVal = Float.POSITIVE_INFINITY
+        var bestVal = stepBuf[0]
 
-        for (c in 0 until numClasses) {
-          val v = buffer.get(stepOffset + c)
+        for (c in 1 until numClasses) {
+          val v = stepBuf[c]
           if (v > bestVal) {
             bestVal = v
             bestIdx = c
           }
-          if (v < minVal) minVal = v
         }
 
         if (bestIdx != 0 && bestIdx != prevIndex) {
-          if (bestIdx < dict.size) {
+          if (bestIdx < dictSize) {
             sb.append(dict[bestIdx])
-            val prob = if (bestVal <= 1.0001f && minVal >= -0.0001f) {
+            val prob = if (bestVal >= 0f && bestVal <= 1.0001f) {
               bestVal.coerceIn(0f, 1f)
             } else {
               // Fallback softmax if exported model outputs raw logits
               var sumExp = 0.0
               for (c in 0 until numClasses) {
-                sumExp += exp((buffer.get(stepOffset + c) - bestVal).toDouble())
+                sumExp += exp((stepBuf[c] - bestVal).toDouble())
               }
               (1.0 / sumExp).toFloat().coerceIn(0f, 1f)
             }

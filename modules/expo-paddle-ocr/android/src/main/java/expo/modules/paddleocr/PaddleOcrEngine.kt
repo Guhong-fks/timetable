@@ -11,8 +11,11 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.ceil
 import kotlin.math.max
@@ -91,6 +94,7 @@ internal class PaddleOcrEngine(private val context: Context) {
   fun recognize(imageUri: String): Map<String, Any> {
     val startClock = SystemClock.elapsedRealtime()
     ensureInitialized()
+    val afterInitClock = SystemClock.elapsedRealtime()
 
     val original = decodeBitmapWithExif(imageUri)
       ?: throw IllegalArgumentException("无法读取图片文件：$imageUri")
@@ -100,11 +104,11 @@ internal class PaddleOcrEngine(private val context: Context) {
       val origW = original.width
       val origH = original.height
 
-      // Preserve small character legibility: mildly upscale narrow screenshots (<=1.5x),
-      // downscale only extra-wide images (>1600px). Never crush tall screenshots by long edge.
+      // Upscale only genuinely narrow crops (<720px) so standard mobile screenshots
+      // (720..1280px) run at native 1:1 resolution with minimal DBNet tile count.
       val scale = when {
-        origW < 1080 -> min(1.5f, 1152f / origW.toFloat())
-        origW > 1600 -> 1440f / origW.toFloat()
+        origW < 720 -> min(1.5f, 960f / origW.toFloat())
+        origW > 1440 -> 1280f / origW.toFloat()
         else -> 1.0f
       }
       val workW = max(32, (origW * scale).roundToInt())
@@ -118,6 +122,7 @@ internal class PaddleOcrEngine(private val context: Context) {
 
       // 1) Vertical sliding-window DBNet detection
       var detected = runTiledDetection(workBitmap)
+      val afterDetClock = SystemClock.elapsedRealtime()
 
       // 2) On-demand contrast-stretch pass on leftmost 12% strip when period digits appear scarce
       val leftStripCount = detected.count { it.cx < workW * LEFT_STRIP_FRACTION }
@@ -127,6 +132,7 @@ internal class PaddleOcrEngine(private val context: Context) {
           detected = DetPostProcessor.dedupeBoxes(detected + extraLeft, iouThreshold = 0.45f)
         }
       }
+      val afterLeftClock = SystemClock.elapsedRealtime()
 
       // Map boxes back to original image coordinate space
       val invScale = 1f / scale
@@ -141,14 +147,19 @@ internal class PaddleOcrEngine(private val context: Context) {
       }.filter { it.width >= 3f && it.height >= 3f }
 
       // 3) Batched text recognition + background RGB sampling
-      val lines = recognizeBoxes(original, origBoxes)
-      val elapsedMs = (SystemClock.elapsedRealtime() - startClock).toInt()
+      val recStats = recognizeBoxes(original, origBoxes)
+      val endClock = SystemClock.elapsedRealtime()
+      val elapsedMs = (endClock - startClock).toInt()
+      Log.i(
+        TAG,
+        "OCR done total=${elapsedMs}ms (init=${afterInitClock - startClock}ms, det=${afterDetClock - afterInitClock}ms, left=${afterLeftClock - afterDetClock}ms, rec=${endClock - afterLeftClock}ms [prep=${recStats.prepMs}ms, infer=${recStats.inferMs}ms, decode=${recStats.decodeMs}ms]) orig=${origW}x${origH} work=${workW}x${workH} boxes=${origBoxes.size} lines=${recStats.lines.size}"
+      )
 
       return mapOf(
         "imageWidth" to origW,
         "imageHeight" to origH,
         "elapsedMs" to elapsedMs,
-        "lines" to lines
+        "lines" to recStats.lines
       )
     } finally {
       if (workBitmap != null && workBitmap !== original && !workBitmap.isRecycled) {
@@ -352,11 +363,25 @@ internal class PaddleOcrEngine(private val context: Context) {
     val cropH: Int
   )
 
-  private fun recognizeBoxes(original: Bitmap, boxes: List<DetBox>): List<Map<String, Any>> {
-    val ortEnv = env ?: return emptyList()
-    val session = recSession ?: return emptyList()
-    val recDecoder = decoder ?: return emptyList()
-    if (boxes.isEmpty()) return emptyList()
+  private data class RecResult(
+    val lines: List<Map<String, Any>>,
+    val prepMs: Long,
+    val inferMs: Long,
+    val decodeMs: Long
+  )
+
+  private fun recognizeBoxes(
+    original: Bitmap,
+    boxes: List<DetBox>
+  ): RecResult {
+    val ortEnv = env ?: return RecResult(emptyList(), 0L, 0L, 0L)
+    val session = recSession ?: return RecResult(emptyList(), 0L, 0L, 0L)
+    val recDecoder = decoder ?: return RecResult(emptyList(), 0L, 0L, 0L)
+    if (boxes.isEmpty()) return RecResult(emptyList(), 0L, 0L, 0L)
+
+    var totalPrepMs = 0L
+    var totalInferMs = 0L
+    var totalDecodeMs = 0L
 
     val origW = original.width
     val origH = original.height
@@ -370,22 +395,25 @@ internal class PaddleOcrEngine(private val context: Context) {
       val cw = x2 - x1
       val ch = y2 - y1
       if (cw < 2 || ch < 2) return@mapNotNull null
-      val rw = ((cw.toFloat() / ch.toFloat()) * recH).roundToInt().coerceIn(8, 640)
+      val rw = ((cw.toFloat() / ch.toFloat()) * recH).roundToInt().coerceIn(8, 480)
       CropItem(box, rw, x1, y1, cw, ch)
     }.sortedBy { it.resizedW }
 
     val output = ArrayList<Pair<DetBox, Map<String, Any>>>(items.size)
     val batchSize = 8
     var start = 0
+    var directBuf: ByteBuffer? = null
 
     while (start < items.size) {
+      val tPrep0 = SystemClock.elapsedRealtime()
       val end = min(start + batchSize, items.size)
       val batch = items.subList(start, end)
       val curBatch = batch.size
       val maxW = ceil(batch.maxOf { it.resizedW } / 4.0).toInt() * 4
       val planeSize = recH * maxW
       val batchStride = 3 * planeSize
-      val inputData = FloatArray(curBatch * batchStride)
+      val totalFloats = curBatch * batchStride
+      val inputData = FloatArray(totalFloats)
 
       for (bi in 0 until curBatch) {
         val item = batch[bi]
@@ -416,18 +444,31 @@ internal class PaddleOcrEngine(private val context: Context) {
         }
       }
 
+      val neededBytes = totalFloats * 4
+      if (directBuf == null || directBuf.capacity() < neededBytes) {
+        directBuf = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.nativeOrder())
+      }
+      directBuf.clear()
+      val floatBuf = directBuf.asFloatBuffer()
+      floatBuf.put(inputData, 0, totalFloats)
+      floatBuf.flip()
+
       val shape = longArrayOf(curBatch.toLong(), 3L, recH.toLong(), maxW.toLong())
-      val tensor = OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(inputData), shape)
+      val tensor = OnnxTensor.createTensor(ortEnv, floatBuf, shape)
+      totalPrepMs += (SystemClock.elapsedRealtime() - tPrep0)
       var result: OrtSession.Result? = null
       try {
+        val t0 = SystemClock.elapsedRealtime()
         result = session.run(mapOf(recInputName to tensor))
+        val t1 = SystemClock.elapsedRealtime()
+        totalInferMs += (t1 - t0)
         val outTensor = result[0] as OnnxTensor
         val outShape = outTensor.info.shape
         val timeSteps = outShape[1].toInt()
         val numClasses = outShape[2].toInt()
         val buf = outTensor.floatBuffer
-        buf.rewind()
         val decoded = recDecoder.decodeBatch(buf, curBatch, timeSteps, numClasses)
+        totalDecodeMs += (SystemClock.elapsedRealtime() - t1)
 
         for (bi in 0 until curBatch) {
           val (text, confidence) = decoded[bi]
@@ -457,9 +498,10 @@ internal class PaddleOcrEngine(private val context: Context) {
       start = end
     }
 
-    return output
+    val sortedLines = output
       .sortedWith(compareBy<Pair<DetBox, Map<String, Any>>> { it.first.y1 }.thenBy { it.first.x1 })
       .map { it.second }
+    return RecResult(sortedLines, totalPrepMs, totalInferMs, totalDecodeMs)
   }
 
   /** Sample 4 perimeter pixels 2px outside the box and return median [r, g, b]. */
@@ -538,6 +580,7 @@ internal class PaddleOcrEngine(private val context: Context) {
   }
 
   companion object {
+    private const val TAG = "ExpoPaddleOcr"
     private const val LEFT_STRIP_FRACTION = 0.12f
   }
 }
