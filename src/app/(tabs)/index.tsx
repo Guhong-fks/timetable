@@ -623,13 +623,14 @@ export default function TimetableScreen() {
     setSnapPhase('pending-snap');
     requestAnimationFrame(() => {
       stripX.value = 0;
-      stripY.value = 0;
+      // Preserve stripY so switching weeks stays at the user's current vertical
+      // scroll position (matches the neighbor panel that just slid into view).
       requestAnimationFrame(() => {
         setSnapPhase('idle');
         setSnapDir(null);
       });
     });
-  }, [stripX, stripY]);
+  }, [stripX]);
 
   /** Arrow / input-box week commit: mount the neighbor, push one full
    * panel. Reuses the same swap+snap finish as finger commits. */
@@ -688,8 +689,6 @@ export default function TimetableScreen() {
       setWeekInput(String(target));
       // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value
       stripX.value = 0;
-      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value
-      stripY.value = 0;
       return;
     }
     pendingWeekRef.current = target;
