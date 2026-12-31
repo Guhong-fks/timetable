@@ -141,3 +141,34 @@ export function formatMonth(startDate: string, week: number): string {
   date.setDate(start.getDate() + (week - 1) * 7);
   return `${date.getMonth() + 1}月`;
 }
+
+const CN_WEEKDAYS_MONDAY_FIRST = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const;
+
+/** Return local Monday of the week containing `date` (Mon..Sun week). */
+export function getMondayOfDate(date: Date = new Date()): Date {
+  const dayStart = startOfLocalDay(date);
+  const mondayOffset = (dayStart.getDay() + 6) % 7;
+  return new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() - mondayOffset);
+}
+
+/** ISO `YYYY-MM-DD` of the current week's Monday. */
+export function getCurrentWeekMondayIso(now: Date = new Date()): string {
+  return formatLocalDateKey(getMondayOfDate(now));
+}
+
+/** Inspect an ISO date string to check whether it falls on Monday and suggest the aligned Monday. */
+export function inspectSemesterStartDate(isoDate: string): {
+  isMonday: boolean;
+  weekdayLabel: string;
+  mondayIso: string;
+} | null {
+  const date = parseLocalDate(isoDate);
+  if (!date) return null;
+  const mondayOffset = (date.getDay() + 6) % 7;
+  const monday = new Date(date.getFullYear(), date.getMonth(), date.getDate() - mondayOffset);
+  return {
+    isMonday: mondayOffset === 0,
+    weekdayLabel: CN_WEEKDAYS_MONDAY_FIRST[mondayOffset],
+    mondayIso: formatLocalDateKey(monday),
+  };
+}

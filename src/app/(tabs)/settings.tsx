@@ -33,7 +33,7 @@ import { Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, 
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function SettingsScreen() {
-  const { mode, setMode } = useAppTheme();
+  const { theme, mode, setMode } = useAppTheme();
   const { clearCourses, courses, importedFileName, semesterStartDate, semesterWeeks, maxPeriods, setSemesterWeeks, setMaxPeriods, profiles, activeProfileId } = useTimetable();
   const activeProfileName = profiles.find(p => p.id === activeProfileId)?.name ?? '我的课表';
   const {
@@ -257,29 +257,40 @@ export default function SettingsScreen() {
 
           <ThemedView type="backgroundElement" style={styles.section}>
             <ThemedText type="subtitle">外观</ThemedText>
-            
-            <View style={styles.optionRow}>
-              <ThemedText>浅色模式</ThemedText>
-              <Switch
-                value={mode === 'light'}
-                onValueChange={() => setMode('light')}
-              />
-            </View>
-            
-            <View style={styles.optionRow}>
-              <ThemedText>深色模式</ThemedText>
-              <Switch
-                value={mode === 'dark'}
-                onValueChange={() => setMode('dark')}
-              />
-            </View>
-            
-            <View style={styles.optionRow}>
-              <ThemedText>跟随系统</ThemedText>
-              <Switch
-                value={mode === 'auto'}
-                onValueChange={() => setMode('auto')}
-              />
+
+            <View
+              accessibilityRole="radiogroup"
+              style={[styles.segmentedGroup, { backgroundColor: theme.background, borderColor: theme.textSecondary + '44' }]}
+            >
+              {([
+                { value: 'light', label: '浅色' },
+                { value: 'dark', label: '深色' },
+                { value: 'auto', label: '跟随系统' },
+              ] as const).map((option) => {
+                const selected = mode === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    onPress={() => setMode(option.value)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`外观-${option.label}`}
+                    style={[
+                      styles.segmentedItem,
+                      selected && styles.segmentedItemActive,
+                    ]}
+                  >
+                    <ThemedText
+                      style={[
+                        styles.segmentedText,
+                        selected && styles.segmentedTextActive,
+                      ]}
+                    >
+                      {option.label}
+                    </ThemedText>
+                  </Pressable>
+                );
+              })}
             </View>
           </ThemedView>
 
@@ -509,6 +520,31 @@ const styles = StyleSheet.create({
   content: { padding: Spacing.four, gap: Spacing.four },
   section: { padding: Spacing.three, borderRadius: Spacing.two, gap: Spacing.two },
   optionRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
+  segmentedGroup: {
+    flexDirection: 'row',
+    borderRadius: Spacing.two,
+    borderWidth: 1,
+    padding: 3,
+    gap: 4,
+  },
+  segmentedItem: {
+    flex: 1,
+    paddingVertical: Spacing.two,
+    borderRadius: Spacing.two - 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segmentedItemActive: {
+    backgroundColor: '#4A90D9',
+  },
+  segmentedText: {
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  segmentedTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
   fileInfo: { fontSize: 14 },
   hint: { marginTop: Spacing.one },
   destructiveButton: { padding: Spacing.two, borderWidth: 1, borderColor: '#E57373', alignItems: 'center', borderRadius: Spacing.two, marginTop: Spacing.two, flexDirection: 'row', gap: Spacing.one },

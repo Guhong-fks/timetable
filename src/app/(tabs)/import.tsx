@@ -13,6 +13,7 @@ import { loadCjluCredentials } from '@/lib/importers/cjlu-credentials';
 import { ImportDiagnosticsError, isNativeBridgeAvailable, parseTimetableFile } from '@/lib/importers/timetable-importer';
 import type { ReportWarning } from '@/lib/reporting/types';
 import { loadPeriodSchedule } from '@/lib/widget-data';
+import { getCurrentWeekMondayIso, inspectSemesterStartDate } from '@/lib/period-format';
 import { useTimetable } from '@/state/timetable';
 import type { ScheduledCourse } from '@/types/timetable';
 import { Ionicons } from '@expo/vector-icons';
@@ -336,6 +337,18 @@ export default function ImportScreen() {
     if (iso) setSemesterStartDate(iso);
   };
 
+  const applySemesterIso = (iso: string) => {
+    const parts = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!parts) return;
+    setDateYear(parts[1]);
+    setDateMonth(String(Number(parts[2])));
+    setDateDay(String(Number(parts[3])));
+    setSemesterStartDate(iso);
+  };
+
+  const enteredSemesterIso = buildSemesterIso(dateYear, dateMonth, dateDay);
+  const semesterDateCheck = enteredSemesterIso ? inspectSemesterStartDate(enteredSemesterIso) : null;
+
   const handleClearCourses = () => {
     const message = `确定清空“${activeProfileName}”中的全部 ${courses.length} 门课程及开学日期设置吗？此操作不可撤销。`;
     if (Platform.OS === 'web') {
@@ -411,7 +424,17 @@ export default function ImportScreen() {
           )}
 
           <ThemedView type="backgroundElement" style={styles.section}>
-            <ThemedText type="subtitle">学期开始日期</ThemedText>
+            <View style={styles.dateHeaderRow}>
+              <ThemedText type="subtitle">学期开始日期</ThemedText>
+              <Pressable
+                onPress={() => applySemesterIso(getCurrentWeekMondayIso())}
+                accessibilityRole="button"
+                accessibilityLabel="设为本周周一"
+                style={[styles.quickDateBtn, { borderColor: '#208AEF' }]}
+              >
+                <ThemedText style={styles.quickDateBtnText}>设为本周周一</ThemedText>
+              </Pressable>
+            </View>
             <ThemedText themeColor="textSecondary" style={styles.hint}>
               填写课程第一周周一的日期，用于在课表上显示具体上课日期；不填则只按周次显示。
             </ThemedText>
@@ -456,9 +479,26 @@ export default function ImportScreen() {
                 <ThemedText themeColor="textSecondary" style={styles.dateLabel}>日</ThemedText>
               </View>
             </View>
+            {semesterDateCheck && !semesterDateCheck.isMonday && enteredSemesterIso && (
+              <View style={styles.mondayAlignBox}>
+                <ThemedText type="small" style={styles.mondayAlignText}>
+                  {enteredSemesterIso} 是{semesterDateCheck.weekdayLabel}，建议对齐为该周周一
+                </ThemedText>
+                <Pressable
+                  onPress={() => applySemesterIso(semesterDateCheck.mondayIso)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`自动对齐到该周周一 ${semesterDateCheck.mondayIso}`}
+                  style={styles.mondayAlignBtn}
+                >
+                  <ThemedText type="smallBold" style={styles.mondayAlignBtnText}>
+                    自动对齐到该周周一（{semesterDateCheck.mondayIso}）
+                  </ThemedText>
+                </Pressable>
+              </View>
+            )}
             {semesterStartDate && (
               <ThemedText themeColor="textSecondary" style={styles.currentDate}>
-                当前设置：{semesterStartDate.replaceAll('-', '')} (第1周周一)
+                当前设置：{semesterStartDate}（第1周周一）
               </ThemedText>
             )}
           </ThemedView>
@@ -763,6 +803,27 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   currentDate: { marginTop: Spacing.one, fontSize: 13 },
+  dateHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.two },
+  quickDateBtn: { paddingHorizontal: Spacing.two + 2, paddingVertical: 4, borderRadius: 999, borderWidth: 1 },
+  quickDateBtnText: { color: '#208AEF', fontSize: 12, fontWeight: '600' },
+  mondayAlignBox: {
+    marginTop: Spacing.one,
+    padding: Spacing.two,
+    borderRadius: Spacing.two,
+    borderWidth: 1,
+    borderColor: '#D6913A',
+    backgroundColor: 'rgba(214, 145, 58, 0.12)',
+    gap: Spacing.one,
+  },
+  mondayAlignText: { color: '#D6913A' },
+  mondayAlignBtn: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: Spacing.two + 2,
+    paddingVertical: 5,
+    borderRadius: Spacing.two,
+    backgroundColor: '#D6913A',
+  },
+  mondayAlignBtnText: { color: '#FFFFFF', fontSize: 12 },
   dateRow: { flexDirection: 'row', gap: Spacing.two, alignItems: 'flex-end' },
   dateField: { flex: 1, minWidth: 0 },
   dateLabel: { textAlign: 'center', marginTop: Spacing.one, fontSize: 13 },

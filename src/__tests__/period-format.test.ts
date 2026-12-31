@@ -11,6 +11,8 @@ import {
   formatPeriodRange,
   formatPeriodTimeRange,
   formatWeekDisplay,
+  getCurrentWeekMondayIso,
+  inspectSemesterStartDate,
   parseLocalDate,
   startOfLocalDay,
   formatDayDate,
@@ -172,5 +174,43 @@ describe('computeCurrentWeek / formatLocalDateKey', () => {
 
   it('formatLocalDateKey 返回零填充的 YYYY-MM-DD', () => {
     expect(formatLocalDateKey(new Date(2026, 8, 7, 23, 59))).toBe('2026-09-07');
+  });
+});
+
+describe('inspectSemesterStartDate / getCurrentWeekMondayIso', () => {
+  it('周一返回 isMonday=true 且 mondayIso 为自身', () => {
+    expect(inspectSemesterStartDate('2026-09-07')).toEqual({
+      isMonday: true,
+      weekdayLabel: '周一',
+      mondayIso: '2026-09-07',
+    });
+  });
+
+  it('周三与周日均对齐到该周周一（含跨月）', () => {
+    expect(inspectSemesterStartDate('2026-09-09')).toEqual({
+      isMonday: false,
+      weekdayLabel: '周三',
+      mondayIso: '2026-09-07',
+    });
+    expect(inspectSemesterStartDate('2026-09-13')).toEqual({
+      isMonday: false,
+      weekdayLabel: '周日',
+      mondayIso: '2026-09-07',
+    });
+    // 2026-09-01 is Tuesday -> Monday is 2026-08-31
+    expect(inspectSemesterStartDate('2026-09-01')).toEqual({
+      isMonday: false,
+      weekdayLabel: '周二',
+      mondayIso: '2026-08-31',
+    });
+  });
+
+  it('非法日期返回 null', () => {
+    expect(inspectSemesterStartDate('2026-02-30')).toBeNull();
+    expect(inspectSemesterStartDate('bad')).toBeNull();
+  });
+
+  it('getCurrentWeekMondayIso 返回当周周一', () => {
+    expect(getCurrentWeekMondayIso(new Date(2026, 8, 10))).toBe('2026-09-07');
   });
 });
