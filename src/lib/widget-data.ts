@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { getStoredValue } from '@/lib/storage';
 import { PERIOD_TIMES_KEY, PERIOD_DURATIONS_KEY } from '@/constants/storage-keys';
+import type { ScheduledCourse } from '@/types/timetable';
 
 /**
  * 惰性获取 expo-widgets 原生模块。
@@ -30,8 +31,27 @@ export interface WidgetCourseData {
   teacher: { name: string };
   weekList: number[];
   isOddEven?: 'odd' | 'even' | null;
+  /** Optional user-picked hex color (e.g. `#4A90D9`) synced to the native widget. */
+  colorOverride?: string;
   /** Preformatted clock range for the native home-screen widget. */
   timeText?: string;
+}
+
+/** Map full app courses to the serializable widget payload shape (preserving custom colors). */
+export function toWidgetCourses(courses: ScheduledCourse[]): WidgetCourseData[] {
+  return courses.map(c => ({
+    id: c.id,
+    name: c.name,
+    day: c.day,
+    timeSlot: c.timeSlot,
+    startPeriod: c.startPeriod,
+    endPeriod: c.endPeriod,
+    location: c.location,
+    teacher: c.teacher,
+    weekList: c.weekList,
+    isOddEven: c.isOddEven,
+    ...(c.colorOverride ? { colorOverride: c.colorOverride } : {}),
+  }));
 }
 
 function parseClockMinutes(value: string | undefined): number | null {

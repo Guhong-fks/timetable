@@ -34,7 +34,7 @@ import {
 import { getStoredValue, setStoredValue } from '@/lib/storage';
 import { sendTestNotification } from '@/lib/test-notification';
 import { checkForUpdates, getCurrentVersion, UpdateCheckError } from '@/lib/update-check';
-import { getCurrentWeek, writeWidgetData, type WidgetCourseData } from '@/lib/widget-data';
+import { getCurrentWeek, toWidgetCourses, writeWidgetData } from '@/lib/widget-data';
 import { useBackground } from '@/state/background-context';
 import { useAppTheme } from '@/state/theme-context';
 import { useTimetable } from '@/state/timetable';
@@ -185,19 +185,7 @@ export default function SettingsScreen() {
     if (notificationsEnabled) {
       await rescheduleNotifications(leadMinutes);
     }
-    const widgetCourses: WidgetCourseData[] = courses.map(c => ({
-      id: c.id,
-      name: c.name,
-      day: c.day,
-      timeSlot: c.timeSlot,
-      startPeriod: c.startPeriod,
-      endPeriod: c.endPeriod,
-      location: c.location,
-      teacher: c.teacher,
-      weekList: c.weekList,
-      isOddEven: c.isOddEven,
-    }));
-    await writeWidgetData(widgetCourses, getCurrentWeek(semesterStartDate), semesterStartDate);
+    await writeWidgetData(toWidgetCourses(courses), getCurrentWeek(semesterStartDate), semesterStartDate);
   };
 
   const handleTestNotification = async () => {
@@ -272,20 +260,8 @@ export default function SettingsScreen() {
       await cancelAllNotifications();
     }
 
-    const widgetCourses: WidgetCourseData[] = activeProfile.courses.map(c => ({
-      id: c.id,
-      name: c.name,
-      day: c.day,
-      timeSlot: c.timeSlot,
-      startPeriod: c.startPeriod,
-      endPeriod: c.endPeriod,
-      location: c.location,
-      teacher: c.teacher,
-      weekList: c.weekList,
-      isOddEven: c.isOddEven,
-    }));
     await writeWidgetData(
-      widgetCourses,
+      toWidgetCourses(activeProfile.courses),
       getCurrentWeek(activeProfile.semesterStartDate),
       activeProfile.semesterStartDate,
     );

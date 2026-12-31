@@ -3,7 +3,7 @@ import { ScheduledCourse, TimetableData, coursesToTimetable, computeSemesterWeek
 import type { ImportReport, TimetableSnapshot } from './types';
 import type { TimetableProfile } from './profiles';
 import { createProfileId, profileFromSnapshot } from './profiles';
-import { writeWidgetData, getCurrentWeek, type WidgetCourseData } from '@/lib/widget-data';
+import { writeWidgetData, getCurrentWeek, toWidgetCourses } from '@/lib/widget-data';
 
 interface TimetableStore {
   snapshot: TimetableSnapshot;
@@ -200,8 +200,7 @@ export function useTimetableStore(): TimetableStore {
 
   useEffect(() => {
     if (!isHydrated) return;
-    const widgetCourses: WidgetCourseData[] = courses.map(c => ({ id: c.id, name: c.name, day: c.day, timeSlot: c.timeSlot, startPeriod: c.startPeriod, endPeriod: c.endPeriod, location: c.location, teacher: c.teacher, weekList: c.weekList, isOddEven: c.isOddEven }));
-    writeWidgetData(widgetCourses, getCurrentWeek(semesterStartDate), semesterStartDate);
+    writeWidgetData(toWidgetCourses(courses), getCurrentWeek(semesterStartDate), semesterStartDate);
   }, [isHydrated, courses, semesterStartDate]);
 
   return { snapshot, isHydrated, setHydrated, timetable, replaceCourses, importToNewProfile, updateCourse, addCourse, deleteCourses, clearCourses, setSemesterStartDate: setSemesterStartDateForActive, setSemesterWeeks, setMaxPeriods, restoreManualBounds, dismissReport, profiles, activeProfileId, switchProfile, addProfile, renameProfile, deleteProfile, restoreSnapshot };

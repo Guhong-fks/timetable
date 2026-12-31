@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.util.Log
@@ -104,6 +105,8 @@ class TimetableWidgetProvider : AppWidgetProvider() {
             Palette(0xFF6C7BD9.toInt(), R.drawable.widget_course_indigo), // indigo
         )
 
+        private const val EVENING_PREVIEW_HOUR = 18
+
         /** 涓?App 瀹屽叏涓€鑷寸殑璇剧▼鍚?hash 鍙栬壊锛坔ash*31+charCode 鏃犵鍙?32 浣嶅彇妯?8锛?*/
         private fun courseHueIndex(name: String): Int {
             var hash = 0
@@ -112,16 +115,33 @@ class TimetableWidgetProvider : AppWidgetProvider() {
             }
             return Math.floorMod(hash, COURSE_PALETTE.size)
         }
+
+        /** 解析课程配色：优先使用用户自定义 colorOverride，非法值回退按课名哈希取色。 */
+        private fun resolveCoursePalette(name: String, colorOverride: String?): Palette {
+            val fallback = COURSE_PALETTE[courseHueIndex(name)]
+            val raw = colorOverride?.trim()
+            if (raw.isNullOrEmpty()) return fallback
+            return try {
+                val parsed = Color.parseColor(raw) or 0xFF000000.toInt()
+                val rgb = parsed and 0x00FFFFFF
+                val preset = COURSE_PALETTE.firstOrNull { (it.color and 0x00FFFFFF) == rgb }
+                preset ?: Palette(parsed, fallback.bgRes)
+            } catch (_: IllegalArgumentException) {
+                fallback
+            }
+        }
     }
 
     private data class WidgetData(
         val week: Int,
-        /** 鏄剧ず鐢ㄨ绋嬶紙宸茶繃婊も€滃凡涓嬭鈥濓級 */
+        /** 显示用课程（今日未下课课程，或晚间自动切换的明日课程） */
         val courses: List<Map<String, String>>,
-        /** 浠婂ぉ鍏ㄩ儴璇剧▼锛堢敤浜庤绠椾笅璇惧埛鏂版椂鍒伙級 */
+        /** 今日全部课程（用于计算下课刷新时刻） */
         val allToday: List<Map<String, String>>,
         val periodTimes: Map<Int, String>,
         val periodDurations: Map<Int, Int>,
+        val isTomorrow: Boolean = false,
+        val displayDateMillis: Long = System.currentTimeMillis(),
     )
     private data class Palette(val color: Int, val bgRes: Int)
 
@@ -199,9 +219,18 @@ class TimetableWidgetProvider : AppWidgetProvider() {
             "id=$appWidgetId w=${width} h=${height} cells=$heightCells wide=$wide courses=${courses.size} week=${widgetData.week} single=$useSingleLayout"
         )
 
-        // 澶撮儴锛氬懆娆″窘鏍?+ 鏃ユ湡锛涜繃鐭椂闅愯棌鏃ユ湡琛岋紙鏍囬涓婄Щ銆佺暀鏇村绌洪棿缁欒绋嬶級
-        views.setTextViewText(R.id.header_week_badge, "第${widgetData.week}周")
-        views.setTextViewText(R.id.header_date, buildDateText())
+        val displayCal = Calendar.getInstance().apply { timeInMillis = widgetData.displayDateMillis }
+        val displayWeekday = WEEKDAY_CN[displayCal.get(Calendar.DAY_OF_WEEK) - 1]
+        // 头部标题区分今日与明日：晚间自动切明日课表时展示“明日 · 周X（第N周）”
+        views.setTextViewText(
+            R.id.header_title,
+            if (widgetData.isTomorrow) "明日 · ${displayWeekday}（第${widgetData.week}周）" else "今日课程"
+        )
+        views.setTextViewText(
+            R.id.header_week_badge,
+            if (widgetData.isTomorrow) "明日" else "第${widgetData.week}周"
+        )
+        views.setTextViewText(R.id.header_date, buildDateText(displayCal))
         if (height < 140) {
             views.setViewVisibility(R.id.header_date, View.GONE)
         }
@@ -219,7 +248,7 @@ class TimetableWidgetProvider : AppWidgetProvider() {
             }
             useSingleLayout -> {
                 // 单科布局只包含第一张课卡。
-                val palette = COURSE_PALETTE[courseHueIndex(courses[0]["name"] ?: "")]
+                val palette = resolveCoursePalette(courses[0]["name"] ?: "", courses[0]["colorOverride"])
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val courseHeightDp = (availDp - gapDp)
                         .coerceIn(MIN_COURSE_HEIGHT_DP, MAX_COURSE_HEIGHT_DP)
@@ -234,10 +263,10 @@ class TimetableWidgetProvider : AppWidgetProvider() {
                 views.setViewVisibility(R.id.hcourse_row, View.VISIBLE)
                 views.setViewVisibility(R.id.empty_container, View.GONE)
                 setGone(views, V_CONTAINERS)
-                // 妯帓鍒楁暟鍚屾牱鍙楅珮搴︽牸瀛愭暟闄愬埗锛? 鏍艰嚦澶?2 鍒楋級
+                // 横排列数同样受高度格子数限制（2 格最多 2 列）
                 for (i in 0 until 6) {
                     if (i < courses.size && i < heightCells) {
-                        val palette = COURSE_PALETTE[courseHueIndex(courses[i]["name"] ?: "")]
+                        val palette = resolveCoursePalette(courses[i]["name"] ?: "", courses[i]["colorOverride"])
                         views.setViewVisibility(H_CONTAINERS[i], View.VISIBLE)
                         views.setInt(H_CONTAINERS[i], "setBackgroundResource", palette.bgRes)
                         views.setTextViewText(H_NAMES[i], courses[i]["name"] ?: "")
@@ -256,7 +285,7 @@ class TimetableWidgetProvider : AppWidgetProvider() {
                     .coerceIn(MIN_COURSE_HEIGHT_DP, MAX_COURSE_HEIGHT_DP)
                 for (i in 0 until 6) {
                     if (i < maxCount) {
-                        val palette = COURSE_PALETTE[courseHueIndex(courses[i]["name"] ?: "")]
+                        val palette = resolveCoursePalette(courses[i]["name"] ?: "", courses[i]["colorOverride"])
                         views.setViewVisibility(V_CONTAINERS[i], View.VISIBLE)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             views.setViewLayoutHeight(V_CONTAINERS[i], courseHeightDp, TypedValue.COMPLEX_UNIT_DIP)
@@ -305,41 +334,52 @@ class TimetableWidgetProvider : AppWidgetProvider() {
         return parts.joinToString(" · ")
     }
 
-    /** 瑙ｆ瀽 payload锛屾寜鈥滃綋鍓嶅懆 + 褰撳ぉ鏄熸湡鈥濊繃婊わ紝骞跺仛鈥滀笅璇捐繃婊も€濄€?*/
+    /** 提取指定周次与星期的课程并按上课节次排序。 */
+    private fun extractCoursesForDay(
+        jsonArray: JSONArray,
+        targetWeek: Int,
+        dayKey: String
+    ): List<Map<String, String>> {
+        val list = mutableListOf<Map<String, String>>()
+        for (i in 0 until jsonArray.length()) {
+            val obj = jsonArray.getJSONObject(i)
+            if (!inWeek(obj, targetWeek)) continue
+            if (obj.optString("day", "") != dayKey) continue
+            val name = obj.optString("name", "")
+            val locationObj = obj.optJSONObject("location")
+            val address = locationObj?.optString("address", "") ?: ""
+            val time = buildTimeString(obj)
+            val colorOverride = obj.optString("colorOverride", "").trim()
+            list.add(mapOf(
+                "name" to name,
+                "location" to address,
+                "time" to time,
+                "colorOverride" to colorOverride,
+                "startPeriod" to obj.optInt("startPeriod", 0).toString(),
+                "endPeriod" to obj.optInt("endPeriod", 0).toString()
+            ))
+        }
+        list.sortWith(compareBy<Map<String, String>>
+            { it["startPeriod"]?.toIntOrNull()?.takeIf { period -> period > 0 } ?: Int.MAX_VALUE }
+            .thenBy { it["endPeriod"]?.toIntOrNull() ?: Int.MAX_VALUE })
+        return list
+    }
+
+    /** 解析 payload，按“当前周 + 当天星期”过滤并做“下课过滤”；晚间无剩余课程时自动预览明日课表。 */
     private fun parseData(raw: String): WidgetData {
         return try {
             val root = JSONObject(raw)
+            val todayCal = Calendar.getInstance()
             val storedWeek = root.optInt("currentWeek", 1)
             val semesterStart = root.optString("semesterStartDate", "")
-            val currentWeek = if (semesterStart.isNotBlank()) computeCurrentWeek(semesterStart) else storedWeek
-            val todayKey = DAY_KEYS[dayOfWeekIndex()]
+            val currentWeek = if (semesterStart.isNotBlank()) computeWeekForDate(semesterStart, todayCal) else storedWeek
+            val todayKey = DAY_KEYS[todayCal.get(Calendar.DAY_OF_WEEK) - 1]
 
             val periodTimes = parsePeriodTimes(root.optJSONObject("periodTimes"))
             val periodDurations = parsePeriodDurations(root.optJSONObject("periodDurations"))
 
             val jsonArray = root.optJSONArray("courses") ?: JSONArray()
-            val allToday = mutableListOf<Map<String, String>>()
-            for (i in 0 until jsonArray.length()) {
-                val obj = jsonArray.getJSONObject(i)
-                if (!inWeek(obj, currentWeek)) continue
-                if (obj.optString("day", "") != todayKey) continue
-                val name = obj.optString("name", "")
-                val locationObj = obj.optJSONObject("location")
-                val address = locationObj?.optString("address", "") ?: ""
-                val time = buildTimeString(obj)
-                allToday.add(mapOf(
-                    "name" to name,
-                    "location" to address,
-                    "time" to time,
-                    "startPeriod" to obj.optInt("startPeriod", 0).toString(),
-                    "endPeriod" to obj.optInt("endPeriod", 0).toString()
-                ))
-            }
-
-            // 数据写入顺序不一定是上课顺序；先排序再截取可显示的课程。
-            allToday.sortWith(compareBy<Map<String, String>>
-                { it["startPeriod"]?.toIntOrNull()?.takeIf { period -> period > 0 } ?: Int.MAX_VALUE }
-                .thenBy { it["endPeriod"]?.toIntOrNull() ?: Int.MAX_VALUE })
+            val allToday = extractCoursesForDay(jsonArray, currentWeek, todayKey)
 
             // 已下课课程不再显示，进行中和未开始课程保留。
             val nowMs = System.currentTimeMillis()
@@ -348,7 +388,46 @@ class TimetableWidgetProvider : AppWidgetProvider() {
                 endMs == null || endMs > nowMs
             }
 
-            WidgetData(currentWeek, visible, allToday, periodTimes, periodDurations)
+            // 今日剩余课程为空，且今日原本有课或已晚于 18:00 时，自动查询明日课程。
+            val shouldPreviewTomorrow = visible.isEmpty() &&
+                (allToday.isNotEmpty() || todayCal.get(Calendar.HOUR_OF_DAY) >= EVENING_PREVIEW_HOUR)
+
+            if (shouldPreviewTomorrow) {
+                val tomorrowCal = (todayCal.clone() as Calendar).apply {
+                    add(Calendar.DAY_OF_MONTH, 1)
+                }
+                val tomorrowKey = DAY_KEYS[tomorrowCal.get(Calendar.DAY_OF_WEEK) - 1]
+                // 跨周处理：有开学日期时按明日日期重算；无开学日期时周日→下周一顺延 +1 周。
+                val tomorrowWeek = if (semesterStart.isNotBlank()) {
+                    computeWeekForDate(semesterStart, tomorrowCal)
+                } else if (todayCal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY) {
+                    currentWeek + 1
+                } else {
+                    currentWeek
+                }
+                val tomorrowCourses = extractCoursesForDay(jsonArray, tomorrowWeek, tomorrowKey)
+                if (tomorrowCourses.isNotEmpty()) {
+                    return WidgetData(
+                        week = tomorrowWeek,
+                        courses = tomorrowCourses,
+                        allToday = allToday,
+                        periodTimes = periodTimes,
+                        periodDurations = periodDurations,
+                        isTomorrow = true,
+                        displayDateMillis = tomorrowCal.timeInMillis,
+                    )
+                }
+            }
+
+            WidgetData(
+                week = currentWeek,
+                courses = visible,
+                allToday = allToday,
+                periodTimes = periodTimes,
+                periodDurations = periodDurations,
+                isTomorrow = false,
+                displayDateMillis = todayCal.timeInMillis,
+            )
         } catch (e: Exception) {
             WidgetData(1, emptyList(), emptyList(), emptyMap(), emptyMap())
         }
@@ -413,17 +492,42 @@ class TimetableWidgetProvider : AppWidgetProvider() {
     }
 
     /**
-     * 瀹夋帓涓嬩竴娆′笅璇炬椂鍒荤殑鑷姩鍒锋柊銆?     * 鐢?setAndAllowWhileIdle锛堥潪绮剧‘闂归挓锛屾棤闇€棰濆鏉冮檺锛夛紱姣忔 onUpdate 閮戒細
-     * 鐢ㄧ浉鍚?PendingIntent 閲嶆柊璁剧疆锛屽ぉ鐒舵浛鎹㈡棫闂归挓銆傛棤璇剧▼鎴栨棤娉曡绠椾笅璇炬椂闂?     * 鏃朵笉璁剧疆锛堢敱 updatePeriodMillis 30 鍒嗛挓鍏滃簳锛屾鏃ヨ绋嬬収甯告樉绀猴級銆?     */
+     * 安排下一次自动刷新：
+     * - 当前展示“明日课表”时，在次日 00:01 注册一次刷新，自动切回“今日”视图；
+     * - 当前展示“今日课表”时，在下一次下课时刻刷新；
+     * - 若今日无课且尚未到 18:00，在今日 18:00 触发一次刷新以开启晚间明日预览。
+     */
     private fun scheduleNextRefresh(context: Context, appWidgetId: Int, widgetData: WidgetData) {
-        if (widgetData.allToday.isEmpty()) return
         val nowMs = System.currentTimeMillis()
-        var nextMs: Long? = null
-        for (course in widgetData.allToday) {
-            val endMs = courseEndMillis(course, widgetData.periodTimes, widgetData.periodDurations) ?: continue
-            if (endMs > nowMs && (nextMs == null || endMs < nextMs)) nextMs = endMs
+        var triggerAt: Long? = null
+
+        if (widgetData.isTomorrow) {
+            val nextMidnight = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 1)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            triggerAt = nextMidnight.timeInMillis
+        } else if (widgetData.allToday.isNotEmpty()) {
+            for (course in widgetData.allToday) {
+                val endMs = courseEndMillis(course, widgetData.periodTimes, widgetData.periodDurations) ?: continue
+                if (endMs > nowMs && (triggerAt == null || endMs < triggerAt)) triggerAt = endMs
+            }
+        } else {
+            val eveningCal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, EVENING_PREVIEW_HOUR)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (eveningCal.timeInMillis > nowMs) {
+                triggerAt = eveningCal.timeInMillis
+            }
         }
-        val triggerAt = nextMs ?: return
+
+        val scheduledAt = triggerAt ?: return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, TimetableWidgetProvider::class.java).apply {
             action = ACTION_REFRESH
@@ -434,8 +538,8 @@ class TimetableWidgetProvider : AppWidgetProvider() {
             context, appWidgetId, intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
-        Log.d("TimetableWidget", "id=$appWidgetId nextRefreshAt=${triggerAt}")
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, scheduledAt, pendingIntent)
+        Log.d("TimetableWidget", "id=$appWidgetId nextRefreshAt=${scheduledAt} isTomorrow=${widgetData.isTomorrow}")
     }
 
     private fun inWeek(obj: JSONObject, currentWeek: Int): Boolean {
@@ -460,22 +564,16 @@ class TimetableWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    /** 澶撮儴鏃ユ湡鏂囨锛屽鈥滃懆涓€ 9鏈?2鏃モ€濄€?*/
-    private fun buildDateText(): String {
-        val cal = Calendar.getInstance()
+    /** 头部日期文案，如“周一 9月12日”。 */
+    private fun buildDateText(cal: Calendar = Calendar.getInstance()): String {
         val weekday = WEEKDAY_CN[cal.get(Calendar.DAY_OF_WEEK) - 1]
         val month = cal.get(Calendar.MONTH) + 1
         val day = cal.get(Calendar.DAY_OF_MONTH)
         return "$weekday ${month}月${day}日"
     }
 
-    /** 1=鍛ㄦ棩 鈥?7=鍛ㄥ叚 鈫?DAY_KEYS 涓嬫爣銆?*/
-    private fun dayOfWeekIndex(): Int {
-        return Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1
-    }
-
-    /** 鎸夊鏈熷紑濮嬫棩鏈熻绠楀綋鍓嶅懆锛堜笌 JS 渚ч€昏緫涓€鑷达細鏁村懆鍚戜笂鍙栨暣锛屼笉瓒?1 鍛ㄦ寜 1锛夈€?*/
-    private fun computeCurrentWeek(semesterStartDate: String): Int {
+    /** 按学期开始日期与目标日期计算周次（与 JS 侧逻辑一致：第 1 天为第 1 周，周日→下周一自动 +1）。 */
+    private fun computeWeekForDate(semesterStartDate: String, targetCal: Calendar): Int {
         return try {
             val parts = semesterStartDate.split("-")
             if (parts.size != 3) return 1
@@ -488,13 +586,13 @@ class TimetableWidgetProvider : AppWidgetProvider() {
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
-            val todayStart = Calendar.getInstance().apply {
+            val targetStart = (targetCal.clone() as Calendar).apply {
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }.timeInMillis
-            val diffMs = todayStart - startCal.timeInMillis
+            val diffMs = targetStart - startCal.timeInMillis
             if (diffMs < 0) {
                 1
             } else {

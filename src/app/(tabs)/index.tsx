@@ -22,7 +22,7 @@ import {
 } from '@/lib/period-format';
 import type { ReportWarning } from '@/lib/reporting/types';
 import { getStoredValue, setStoredValue } from '@/lib/storage';
-import { getCurrentWeek, writeWidgetData, type WidgetCourseData } from '@/lib/widget-data';
+import { getCurrentWeek, toWidgetCourses, writeWidgetData } from '@/lib/widget-data';
 import { useBackground } from '@/state/background-context';
 import { useDeepLink } from '@/state/deep-link-context';
 import type { ImportReport } from '@/state/timetable';
@@ -780,21 +780,9 @@ export default function TimetableScreen() {
     void Promise.all([
       setStoredValue(PERIOD_TIMES_KEY, JSON.stringify(nextTimes)),
       setStoredValue(PERIOD_DURATIONS_KEY, JSON.stringify(nextDurations)),
-    ]).then(() => {
-      const widgetCourses: WidgetCourseData[] = courses.map(c => ({
-        id: c.id,
-        name: c.name,
-        day: c.day,
-        timeSlot: c.timeSlot,
-        startPeriod: c.startPeriod,
-        endPeriod: c.endPeriod,
-        location: c.location,
-        teacher: c.teacher,
-        weekList: c.weekList,
-        isOddEven: c.isOddEven,
-      }));
-      return writeWidgetData(widgetCourses, getCurrentWeek(semesterStartDate), semesterStartDate);
-    });
+    ]).then(() =>
+      writeWidgetData(toWidgetCourses(courses), getCurrentWeek(semesterStartDate), semesterStartDate),
+    );
   };
 
   // Build positioned courses per day for a given week. When `showNonCurrentWeek`
