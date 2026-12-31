@@ -1,7 +1,7 @@
 {
   "name": "course-table-app",
   "main": "expo-router/entry",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "dependencies": {
     "@bittingz/expo-widgets": "^3.0.2",
     "@expo/vector-icons": "^15.0.2",
